@@ -220,7 +220,7 @@ impl Default for UiState {
             show_file_tabs: true,
             show_status_bar: true,
             show_command_line: true,
-            show_viewcube: true,
+            show_viewcube: false,
             show_layer_list: false,
             system_cursor: false,
             toolset_tab: "Drafting".into(),
@@ -441,6 +441,10 @@ pub struct CadApp {
     pub wblock: wblock::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
+    /// Built-in `<settings>/fonts` folder created by the desktop app for user `.shx`/`.ttf` fonts.
+    pub default_fonts_dir: Option<String>,
+    /// Additional user-configured font folders from Options ▸ Fonts.
+    pub user_font_dirs: Vec<String>,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
@@ -523,7 +527,29 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
+            default_fonts_dir: None,
+            user_font_dirs: Vec::new(),
         }
+    }
+
+    /// Register the desktop app's built-in `<settings>/fonts` folder and refresh font lookup.
+    pub fn set_default_fonts_dir(&mut self, dir: std::path::PathBuf) {
+        self.default_fonts_dir = Some(dir.to_string_lossy().into_owned());
+        self.sync_font_dirs();
+    }
+
+    /// Push the built-in fonts folder and all user font folders into `cadcraft-fonts` (scans both `.ttf`/`.otf` and `.shx`).
+    pub fn sync_font_dirs(&self) {
+        let mut dirs: Vec<String> = Vec::new();
+        if let Some(d) = &self.default_fonts_dir {
+            dirs.push(d.clone());
+        }
+        for d in &self.user_font_dirs {
+            if !dirs.iter().any(|existing| existing == d) {
+                dirs.push(d.clone());
+            }
+        }
+        cadcraft_fonts::ttf::set_font_dirs(&dirs);
     }
 
     /// Ask for a file with the host's dialog (`pick`) and run `then` with the chosen path, on the

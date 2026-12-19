@@ -503,6 +503,8 @@ impl CadApp {
             "rightClickCommand": self.options.right_click_command.as_str(),
             "interfaceScale": self.options.interface_scale,
             "checkUpdatesAtStart": self.options.check_updates_at_start,
+            "fontFolders": self.user_font_dirs,
+            "fontAlt": cadcraft_fonts::ttf::font_alt(),
         })
         .to_string()
     }
@@ -566,6 +568,16 @@ impl CadApp {
         }
         if let Some(b) = c.check_updates_at_start {
             self.options.check_updates_at_start = b;
+        }
+        if let Some(arr) = v.get("fontFolders").and_then(Value::as_array) {
+            self.user_font_dirs = arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            self.sync_font_dirs();
+        }
+        if let Some(alt) = v.get("fontAlt").and_then(Value::as_str)
+            && !alt.trim().is_empty()
+            && cadcraft_fonts::ttf::font_alt().is_empty()
+        {
+            cadcraft_fonts::ttf::set_font_alt(alt.trim());
         }
     }
 }

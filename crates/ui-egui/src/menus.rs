@@ -770,8 +770,25 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
             }
         }
     };
+    let is_3d_menu_path = |path: &[&str], label: &str| {
+        const HIDDEN_3D: &[&str] = &[
+            "Orbit",
+            "3D Views",
+            "Render",
+            "ViewCube",
+            "3D Modeling",
+            "3D Operations",
+            "Solid Editing",
+            "Surface Editing",
+            "Mesh Editing",
+            "3D Mouse...",
+            "3D Polyline",
+            "Helix",
+        ];
+        path.iter().any(|seg| HIDDEN_3D.contains(seg)) || HIDDEN_3D.contains(&label)
+    };
     for c in cadcraft_engine::command_specs() {
-        if !c.menu.is_empty() {
+        if !c.menu.is_empty() && !is_3d_menu_path(c.menu, c.label) {
             let enabled = crate::clipboard::offered(&app.session, c);
             add(c.menu, c.label, c.id, c.shortcut, enabled);
             if c.id == "rename" {
@@ -780,7 +797,7 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
-        if !menu.is_empty() {
+        if !menu.is_empty() && !is_3d_menu_path(menu, label) {
             // The UCS icon is a setting of the drawing: off the menu's reach when none is open.
             let enabled = !id.starts_with("ui.toggle.ucsicon") || app.session.doc().is_ok();
             add(menu, label, id, *sc, enabled);

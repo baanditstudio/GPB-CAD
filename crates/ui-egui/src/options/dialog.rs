@@ -12,9 +12,10 @@ use crate::animation::AnimationPref;
 use crate::theme::{ThemePref, Tokens};
 
 /// The tabs: (id in the dialog name, label).
-pub(super) const TABS: [(&str, &str); 7] = [
+pub(super) const TABS: [(&str, &str); 8] = [
     ("display", "Display"),
     ("files", "Open and Save"),
+    ("fonts", "Fonts"),
     ("drafting", "Drafting"),
     ("selection", "Selection"),
     ("preferences", "User Preferences"),
@@ -54,6 +55,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             let top = ui.cursor().top();
             match tab {
                 "files" => files(app, ui, &mut changes),
+                "fonts" => fonts(app, ui),
                 "drafting" => drafting(app, ui, &mut changes, &mut start),
                 "selection" => selection(app, ui, &mut changes),
                 "preferences" => preferences(app, ui, &mut changes),
@@ -801,7 +803,7 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
 
 fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     ui.label(crate::tl!(
-        "CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
+        "GPB-CAD keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
     ));
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -814,3 +816,101 @@ fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     });
     hint(ui, crate::tl!("Reset keeps the interface language."));
 }
+
+fn fonts(app: &mut CadApp, ui: &mut egui::Ui) {
+    fonts_builtin_folder(app, ui);
+    ui.add_space(8.0);
+    fonts_extra_folders(app, ui);
+    ui.add_space(8.0);
+    fonts_fallback(app, ui);
+}
+
+fn fonts_builtin_folder(app: &mut CadApp, ui: &mut egui::Ui) {
+    heading(ui, crate::tl!("GPB-CAD Fonts Folder (.shx / .ttf / .otf)"));
+    hint(ui, crate::tl!("Copy AutoCAD .shx or TrueType font files into this folder, then click Rescan Fonts."));
+    if let Some(dir) = app.default_fonts_dir.clone() {
+        ui.horizontal(|ui| {
+            let mut ro = dir.clone();
+            ui.add_enabled(false, egui::TextEdit::singleline(&mut ro).desired_width(350.0));
+            if app.services.open_folder.is_some() && ui.button(crate::tl!("Open Folder")).clicked() {
+                if let Some(open) = &app.services.open_folder
+                    && let Err(e) = open(&dir)
+                {
+                    app.set_status(format!("Could not open fonts folder: {e}"));
+                }
+            }
+            if ui.button(crate::tl!("Rescan Fonts")).clicked() {
+                cadcraft_fonts::ttf::rescan();
+                app.set_status("Fonts rescanned.");
+            }
+        });
+    } else {
+        hint(ui, crate::tl!("No local fonts folder in this environment."));
+    }
+}
+
+fn fonts_extra_folders(app: &mut CadApp, ui: &mut egui::Ui) {
+    heading(ui, crate::tl!("Additional Font Folders (e.g. AutoCAD Fonts)"));
+    let mut remove_idx = None;
+    for (i, dir) in app.user_font_dirs.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(dir);
+            if ui.small_button(crate::tl!("Remove")).clicked() {
+                remove_idx = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove_idx {
+        app.user_font_dirs.remove(i);
+        app.sync_font_dirs();
+    }
+    let id = egui::Id::unique("cc_options_new_font_dir");
+    let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(420.0).hint_text("/path/to/AutoCAD/Fonts"));
+        if r.changed() {
+            ui.data_mut(|d| d.insert_temp(id, draft.clone()));
+        }
+        let add_clicked = ui.button(crate::tl!("Add Folder")).clicked();
+        let enter_pressed = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (add_clicked || enter_pressed) && !draft.trim().is_empty() {
+            let clean = draft.trim().to_string();
+            if !app.user_font_dirs.iter().any(|existing| existing == &clean) {
+                app.user_font_dirs.push(clean);
+                app.sync_font_dirs();
+            }
+            ui.data_mut(|d| d.insert_temp(id, String::new()));
+        }
+    });
+}
+
+fn fonts_fallback(app: &mut CadApp, ui: &mut egui::Ui) {
+    heading(ui, crate::tl!("Fallback Font (FONTALT)"));
+    hint(ui, crate::tl!("Used instead of a missing .shx or .ttf font (leave empty for built-in stroke font)."));
+    let id = egui::Id::unique("cc_options_fontalt");
+    let current = cadcraft_fonts::ttf::font_alt();
+    let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(300.0).hint_text("Thonburi / Sarabun / Arial"));
+        if r.changed() {
+            ui.data_mut(|d| d.insert_temp(id, draft.clone()));
+        }
+        if ui.button(crate::tl!("Apply")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            cadcraft_fonts::ttf::set_font_alt(draft.trim());
+            ui.data_mut(|d| d.remove::<String>(id));
+            app.set_status(if draft.trim().is_empty() { "FONTALT cleared." } else { "FONTALT updated." });
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(crate::tl!("Quick presets:")).small().color(Tokens::get().text_faint));
+        for preset in ["Thonburi", "Sukhumvit Set", "Sarabun", "Arial", ""] {
+            let label = if preset.is_empty() { "Stroke (Default)" } else { preset };
+            if ui.small_button(label).clicked() {
+                cadcraft_fonts::ttf::set_font_alt(preset);
+                ui.data_mut(|d| d.remove::<String>(id));
+                app.set_status("FONTALT updated.");
+            }
+        }
+    });
+}
+

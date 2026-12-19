@@ -828,6 +828,11 @@ fn main() -> eframe::Result {
                     log::warn!("no LISP support folder {}: {e}", support.display());
                 }
                 app.session.set_lisp_support_dir(Some(support));
+                let fonts = dir.join("fonts");
+                if let Err(e) = std::fs::create_dir_all(&fonts) {
+                    log::warn!("no fonts folder {}: {e}", fonts.display());
+                }
+                app.set_default_fonts_dir(fonts);
             }
             app.integrated_titlebar = cadcraft_ui_egui::framework::draws_title_row(frame.as_ref());
             if let Some(title_bar) = title_bar {
