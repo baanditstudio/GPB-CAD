@@ -1938,11 +1938,22 @@
   (if (= (getvar "TILEMODE") 1) (arch:set-tilemode 0 layName))
   (vl-catch-all-apply 'vl-cmdf (list "_.pspace"))
 
-  ;; Erase AutoCAD's default auto-created unscaled Viewport on brand-new layouts
+  ;; Erase AutoCAD/GPB-CAD's default auto-created unscaled Viewport on brand-new layouts
   (if (and isNewLay (= makeVp "1"))
     (progn
-      (setq defVpSs (ssget "_X" (list '(0 . "VIEWPORT") (cons 410 layName) '(-4 . ">") '(69 . 1))))
-      (if defVpSs (vl-cmdf "_.erase" defVpSs ""))
+      (setq defVpSs (ssget "_X" (list '(0 . "VIEWPORT") (cons 410 layName))))
+      (if defVpSs
+        (progn
+          (setq idx 0)
+          (while (< idx (sslength defVpSs))
+            (setq tbEnt (ssname defVpSs idx))
+            (if (or (not (assoc 69 (entget tbEnt))) (> (cdr (assoc 69 (entget tbEnt))) 1))
+              (entdel tbEnt)
+            )
+            (setq idx (1+ idx))
+          )
+        )
+      )
     )
   )
 
@@ -2267,6 +2278,10 @@
   ;; GPB-CAD / Command-Line mode (when DCL is unavailable)
   (if (= dlgStatus -1)
     (progn
+      (initget "New Current")
+      (setq newName (getkword "\n0) สร้างหน้า Layout ใหม่ หรือใช้หน้าปัจจุบัน? [New/Current] <New>: "))
+      (if (= newName "Current") (setq layMode "CURRENT") (setq layMode "NEW"))
+
       (initget "A3 A2 A1 A4 A0")
       (setq newName (getkword (strcat "\n1) เลือกขนาดกระดาษ [A3/A2/A1/A4/A0] <" selPaper ">: ")))
       (if newName (setq selPaper newName))
