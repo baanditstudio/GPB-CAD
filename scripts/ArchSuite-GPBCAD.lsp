@@ -169,6 +169,25 @@
   )
 )
 
+;; GPB-CAD helper: switch Model/Paper space safely (TILEMODE is read-only in GPB-CAD)
+(defun arch:set-tilemode (mode layName / lays)
+  (vl-catch-all-apply 'setvar (list "TILEMODE" mode))
+  (if (/= (getvar "TILEMODE") mode)
+    (if (= mode 1)
+      (vl-cmdf "_.-layout" "_S" "Model")
+      (progn
+        (if (and layName (/= layName ""))
+          (vl-cmdf "_.-layout" "_S" layName)
+          (progn
+            (setq lays (layoutlist))
+            (if lays (vl-cmdf "_.-layout" "_S" (car lays)))
+          )
+        )
+      )
+    )
+  )
+)
+
 ;; GPB-CAD compatibility helper: detect whether DCL dialogs are available
 (defun arch:has-dcl ()
   (and (= (type load_dialog) 'SUBR)
@@ -1388,7 +1407,10 @@
 
 ;; Dynamically scan ALL .pc3 Plotter files on this machine (PDF plotters first)
 (defun arch:scan-plotters (/ dirs pdfList otherList d files f defaults)
-  (setq dirs (arch:split-env-paths (getenv "PrinterConfigDir")))
+  (if (not (arch:has-dcl))
+    '("CADCraft PDF" "CADCraft PNG" "CADCraft SVG")
+    (progn
+      (setq dirs (arch:split-env-paths (getenv "PrinterConfigDir")))
   (setq pdfList '() otherList '())
   (foreach d dirs
     (if (and d (vl-file-directory-p d))
@@ -1410,6 +1432,8 @@
     (setq pdfList defaults)
   )
   (append pdfList otherList)
+    )
+  )
 )
 
 ;; Returns (list (list candidateMediaNames...) widthMM heightMM)
@@ -1882,7 +1906,7 @@
     (setq layName (getvar "CTAB"))
   )
 
-  (if (= (getvar "TILEMODE") 1) (setvar "TILEMODE" 0))
+  (if (= (getvar "TILEMODE") 1) (arch:set-tilemode 0 layName))
   (vl-catch-all-apply 'vl-cmdf (list "_.pspace"))
 
   ;; Erase AutoCAD's default auto-created unscaled Viewport on brand-new layouts
@@ -1994,7 +2018,7 @@
 (defun arch:pick-model-centers (m2lMode / ss i ent bbox minPt maxPt p1 p2 ctrPt centers)
   (if (= (getvar "TILEMODE") 0)
     (progn
-      (setvar "TILEMODE" 1)
+      (arch:set-tilemode 1 nil)
       (princ "\n[ArchSuite] สลับมาหน้า Model Space เพื่อเลือกกรอบงาน...")
     )
   )
@@ -2299,7 +2323,7 @@
   ;; Switch to Model Space automatically so user can pick plan frame(s)
   (if (= (getvar "TILEMODE") 0)
     (progn
-      (setvar "TILEMODE" 1)
+      (arch:set-tilemode 1 nil)
       (princ "\n[ArchSuite M2L] สลับมาหน้า Model Space เพื่อเลือกกรอบแบบ...")
     )
   )
