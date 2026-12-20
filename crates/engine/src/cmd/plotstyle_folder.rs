@@ -98,8 +98,11 @@ impl PlotStyleStore {
                 .map(|r| r.join("plotstyles"))
                 .ok_or_else(|| "there is no settings folder for plot style tables".to_string())
         }
+        fn is_autocad_ctb(n: &str) -> bool {
+            n.len() > 4 && n[n.len() - 4..].eq_ignore_ascii_case(".ctb")
+        }
         fn file(n: &str) -> std::result::Result<std::path::PathBuf, String> {
-            let ok = n.strip_suffix(FILE_EXT).is_some_and(valid_table_name);
+            let ok = n.strip_suffix(FILE_EXT).is_some_and(valid_table_name) || (is_autocad_ctb(n) && valid_table_name(n));
             if !ok {
                 return Err(format!("`{n}` is not a plot style table file name"));
             }
@@ -116,13 +119,21 @@ impl PlotStyleStore {
                     Err(e) => return Err(e.to_string()),
                 };
                 // All of them: `reload` keeps the first [`MAX_FILES`] in name order and says so.
-                Ok(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(FILE_EXT) && !n.starts_with('.')).collect())
+                Ok(rd
+                    .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .filter(|n| !n.starts_with('.') && (n.ends_with(FILE_EXT) || is_autocad_ctb(n)))
+                    .collect())
             },
             read: |n| {
                 let p = file(n)?;
                 crate::file_access::check_read(&p)?;
                 let bytes = crate::capped_read::read_capped(&p, cadcraft_doc::MAX_TABLE_FILE).map_err(|e| format!("{n}: {e}"))?;
-                String::from_utf8(bytes).map_err(|e| format!("{n}: {e}"))
+                if is_autocad_ctb(n) {
+                    let table = super::ctb::read_autocad_ctb(&bytes, n).map_err(|e| format!("{n}: {e}"))?;
+                    Ok(table.to_file_text())
+                } else {
+                    String::from_utf8(bytes).map_err(|e| format!("{n}: {e}"))
+                }
             },
             write: |n, t| {
                 let p = file(n)?;

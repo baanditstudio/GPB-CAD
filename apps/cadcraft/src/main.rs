@@ -833,6 +833,10 @@ fn main() -> eframe::Result {
                     log::warn!("no fonts folder {}: {e}", fonts.display());
                 }
                 app.set_default_fonts_dir(fonts);
+                let plotstyles = dir.join("plotstyles");
+                if let Err(e) = std::fs::create_dir_all(&plotstyles) {
+                    log::warn!("no plotstyles folder {}: {e}", plotstyles.display());
+                }
             }
             app.integrated_titlebar = cadcraft_ui_egui::framework::draws_title_row(frame.as_ref());
             if let Some(title_bar) = title_bar {

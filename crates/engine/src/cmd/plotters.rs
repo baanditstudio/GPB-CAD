@@ -371,6 +371,14 @@ pub fn device_names() -> Vec<String> {
     listed_devices().into_iter().map(|c| c.name).collect()
 }
 
+/// AutoCAD's built-in virtual PDF plotters that map directly to `CADCraft PDF` when no
+/// user-defined or system device of that name exists.
+fn is_autocad_pdf_alias(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".pc3").unwrap_or(&lower).trim();
+    stem == "dwg to pdf" || stem.starts_with("autocad pdf")
+}
+
 /// The device called `name` (any case; a `.plotter.json` suffix is ignored).
 pub fn find_device(name: &str) -> Option<PlotterConfig> {
     let n = name.trim();
@@ -386,7 +394,17 @@ pub fn find_device(name: &str) -> Option<PlotterConfig> {
     }
     let st = store();
     let direct = cadcraft_doc::plotter_file_name(n).and_then(|f| PlotterConfig::from_file_text(&(st.read)(&f).ok()?).ok());
-    direct.filter(|c| c.name.eq_ignore_ascii_case(n)).or_else(|| user_devices().into_iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+    direct
+        .filter(|c| c.name.eq_ignore_ascii_case(n))
+        .or_else(|| user_devices().into_iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+        .or_else(|| {
+            if is_autocad_pdf_alias(n) {
+                let (b, o, d) = BUILTIN[0];
+                Some(builtin(b, o, d))
+            } else {
+                None
+            }
+        })
 }
 
 /// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…).
