@@ -155,6 +155,20 @@
 ;;; SECTION 2: CLICKABLE BUTTON TOOLBAR (AS / ABAR / AMENU)
 ;;; ==========================================================
 
+;; GPB-CAD polyfill: layoutlist (reads ACAD_LAYOUT dictionary when native layoutlist is absent)
+(if (not (= (type layoutlist) 'SUBR))
+  (defun layoutlist (/ dict out pair)
+    (setq dict (dictsearch (namedobjdict) "ACAD_LAYOUT"))
+    (setq out nil)
+    (foreach pair dict
+      (if (and (= (car pair) 3) (/= (strcase (cdr pair)) "MODEL"))
+        (setq out (append out (list (cdr pair))))
+      )
+    )
+    out
+  )
+)
+
 ;; GPB-CAD compatibility helper: detect whether DCL dialogs are available
 (defun arch:has-dcl ()
   (and (= (type load_dialog) 'SUBR)
