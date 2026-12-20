@@ -342,9 +342,13 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                 (def, _) => {
                     let c = a.props.over(&def.map(|d| d.common.clone()).unwrap_or_else(by_block));
                     let mut sub = sub_ctx(ctx, e, Mat3::IDENTITY);
-                    // An attribute set on layer 0 itself is on layer 0 where its reference is,
-                    // not on the reference's layer.
-                    if a.props.layer.is_some() {
+                    // In AutoCAD DWG/DXF files, an ATTRIB created from a layer-0 ATTDEF is saved
+                    // with group 8 = "0" and inherits its block reference's layer (color/lineweight).
+                    // Only treat layer 0 as an explicit stay-on-layer-0 override when the ATTDEF
+                    // itself was not on layer 0.
+                    if let Some(ref own_layer) = a.props.layer
+                        && !(ctx.block_layer.is_none() && own_layer == "0" && def.is_some_and(|d| d.common.layer == "0"))
+                    {
                         sub.block_layer.clone_from(&ctx.block_layer);
                     }
                     let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting);
