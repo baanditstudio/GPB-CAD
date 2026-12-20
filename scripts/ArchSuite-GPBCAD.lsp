@@ -1942,7 +1942,7 @@
 ;; Execute Layout creation/setup (shared by ALAYOUT DCL, Command-Line fallback, and M2L)
 (defun arch:exec-layout-setup (layMode layName selPaper selOrient selPlotter selCtb tbPath tbScale autoFit makeVp vpMode customScale autoTurbo modelCenterPt
                                / existingLayouts idx spec wMM hMM padL padR padB padT vpPt1 vpPt2 denom
-                                 isNewLay defVpSs pageOk curMM tbOk tbEnt fitSc)
+                                 isNewLay defVpSs pageOk curMM tbOk tbEnt vpEd fitSc)
   (setq *ARCH_LAST_PAPER*   selPaper)
   (setq *ARCH_LAST_ORIENT*  selOrient)
   (setq *ARCH_LAST_PLOTTER* selPlotter)
@@ -1979,15 +1979,19 @@
   (vl-catch-all-apply 'vl-cmdf (list "_.pspace"))
 
   ;; Erase AutoCAD/GPB-CAD's default auto-created unscaled Viewport on brand-new layouts
+  ;; (Filter DXF 410 in LISP because GPB-CAD ssget does not filter by group 410)
   (if (and isNewLay (= makeVp "1"))
     (progn
-      (setq defVpSs (ssget "_X" (list '(0 . "VIEWPORT") (cons 410 layName))))
+      (setq defVpSs (ssget "_X" '((0 . "VIEWPORT"))))
       (if defVpSs
         (progn
           (setq idx 0)
           (while (< idx (sslength defVpSs))
             (setq tbEnt (ssname defVpSs idx))
-            (if (or (not (assoc 69 (entget tbEnt))) (> (cdr (assoc 69 (entget tbEnt))) 1))
+            (setq vpEd (entget tbEnt))
+            (if (and vpEd
+                     (= (strcase (if (assoc 410 vpEd) (cdr (assoc 410 vpEd)) "")) (strcase layName))
+                     (or (not (assoc 69 vpEd)) (> (cdr (assoc 69 vpEd)) 1)))
               (entdel tbEnt)
             )
             (setq idx (1+ idx))
@@ -2653,18 +2657,38 @@
 )
 (defun c:VPS () (c:VPSCALE))
 
-(defun c:VPLOCK (/ ss)
+(defun arch:lock-current-vps (lockFlag / ss ctab i ent ed cnt)
+  (setq ctab (strcase (getvar "CTAB")) cnt 0)
+  (setq ss (ssget "_X" '((0 . "VIEWPORT"))))
+  (if ss
+    (progn
+      (setq i 0)
+      (while (< i (sslength ss))
+        (setq ent (ssname ss i) ed (entget ent))
+        (if (and ed
+                 (= (strcase (if (assoc 410 ed) (cdr (assoc 410 ed)) "")) ctab)
+                 (or (not (assoc 69 ed)) (> (cdr (assoc 69 ed)) 1)))
+          (progn
+            (vl-cmdf "_.-vports" "_lock" lockFlag ent "")
+            (setq cnt (1+ cnt))
+          )
+        )
+        (setq i (1+ i))
+      )
+    )
+  )
+  cnt
+)
+
+(defun c:VPLOCK (/ cnt)
   (arch:init-env)
   (if (= (getvar "TILEMODE") 1)
     (princ "\n[ArchSuite] กรุณาสลับไปที่หน้า Layout (Paper Space) ก่อน")
     (progn
       (vl-catch-all-apply 'vl-cmdf (list "_.pspace"))
-      (setq ss (ssget "_X" (list '(0 . "VIEWPORT") (cons 410 (getvar "CTAB")) '(-4 . ">") '(69 . 1))))
-      (if ss
-        (progn
-          (vl-cmdf "_.-vports" "_lock" "_on" ss "")
-          (princ (strcat "\n🔒 [ArchSuite] ล็อก Viewport ทั้งหมดในหน้านี้แล้ว (" (itoa (sslength ss)) " กรอบ)"))
-        )
+      (setq cnt (arch:lock-current-vps "_on"))
+      (if (> cnt 0)
+        (princ (strcat "\n🔒 [ArchSuite] ล็อก Viewport ทั้งหมดในหน้านี้แล้ว (" (itoa cnt) " กรอบ)"))
         (princ "\n[ArchSuite] ไม่พบ Viewport ในหน้านี้")
       )
     )
@@ -2673,18 +2697,15 @@
   (princ)
 )
 
-(defun c:VPUNLOCK (/ ss)
+(defun c:VPUNLOCK (/ cnt)
   (arch:init-env)
   (if (= (getvar "TILEMODE") 1)
     (princ "\n[ArchSuite] กรุณาสลับไปที่หน้า Layout (Paper Space) ก่อน")
     (progn
       (vl-catch-all-apply 'vl-cmdf (list "_.pspace"))
-      (setq ss (ssget "_X" (list '(0 . "VIEWPORT") (cons 410 (getvar "CTAB")) '(-4 . ">") '(69 . 1))))
-      (if ss
-        (progn
-          (vl-cmdf "_.-vports" "_lock" "_off" ss "")
-          (princ (strcat "\n🔓 [ArchSuite] ปลดล็อก Viewport ทั้งหมดในหน้านี้แล้ว (" (itoa (sslength ss)) " กรอบ)"))
-        )
+      (setq cnt (arch:lock-current-vps "_off"))
+      (if (> cnt 0)
+        (princ (strcat "\n🔓 [ArchSuite] ปลดล็อก Viewport ทั้งหมดในหน้านี้แล้ว (" (itoa cnt) " กรอบ)"))
         (princ "\n[ArchSuite] ไม่พบ Viewport ในหน้านี้")
       )
     )
