@@ -1372,37 +1372,42 @@
 
 ;; Dynamically scan ALL .ctb / .stb Plot Style files on this machine
 (defun arch:scan-plotstyles (/ dirs res d files f defaults dwgDir)
-  (setq dirs (arch:split-env-paths (getenv "PrinterStyleSheetDir")))
-  (setq dwgDir (getvar "DWGPREFIX"))
-  (if (and dwgDir (/= dwgDir "")) (setq dirs (append dirs (list dwgDir))))
-  (if *ARCH_ROOT*
-    (setq dirs (append dirs (list *ARCH_ROOT* (strcat *ARCH_ROOT* "/PlotStyles"))))
-  )
-  (setq res '())
-  (foreach d dirs
-    (if (and d (vl-file-directory-p d))
-      (progn
-        (setq files (vl-directory-files d "*.ctb" 1))
-        (if files
-          (foreach f files
-            (if (not (member f res)) (setq res (append res (list f))))
-          )
-        )
-        (setq files (vl-directory-files d "*.stb" 1))
-        (if files
-          (foreach f files
-            (if (not (member f res)) (setq res (append res (list f))))
+  (if (not (arch:has-dcl))
+    '("monochrome.ctb" "acad.ctb" "Grayscale.ctb" "None")
+    (progn
+      (setq dirs (arch:split-env-paths (getenv "PrinterStyleSheetDir")))
+      (setq dwgDir (getvar "DWGPREFIX"))
+      (if (and dwgDir (/= dwgDir "")) (setq dirs (append dirs (list dwgDir))))
+      (if *ARCH_ROOT*
+        (setq dirs (append dirs (list *ARCH_ROOT* (strcat *ARCH_ROOT* "/PlotStyles"))))
+      )
+      (setq res '())
+      (foreach d dirs
+        (if (and d (vl-file-directory-p d))
+          (progn
+            (setq files (vl-directory-files d "*.ctb" 1))
+            (if files
+              (foreach f files
+                (if (not (member f res)) (setq res (append res (list f))))
+              )
+            )
+            (setq files (vl-directory-files d "*.stb" 1))
+            (if files
+              (foreach f files
+                (if (not (member f res)) (setq res (append res (list f))))
+              )
+            )
           )
         )
       )
+      ;; Ensure standard defaults are always available
+      (setq defaults '("monochrome.ctb" "acad.ctb" "Grayscale.ctb" "None"))
+      (foreach f defaults
+        (if (not (member f res)) (setq res (append res (list f))))
+      )
+      res
     )
   )
-  ;; Ensure standard defaults are always available
-  (setq defaults '("monochrome.ctb" "acad.ctb" "Grayscale.ctb" "None"))
-  (foreach f defaults
-    (if (not (member f res)) (setq res (append res (list f))))
-  )
-  res
 )
 
 ;; Dynamically scan ALL .pc3 Plotter files on this machine (PDF plotters first)
@@ -1522,7 +1527,7 @@
 ;; tailMode 'PDF_FILE = sends "" for "Enter file name <...pdf>:" before Save=Yes, Proceed=No
 ;; tailMode 'DIRECT   = sends Save=Yes, Proceed=No directly
 ;; tailMode 'NON_FILE = sends WriteToFile=No, Save=Yes, Proceed=No
-(defun arch:try-plot-setup (layName plotterName mediaName orientCode ctbArg tailMode)
+(defun arch:try-plot-setup (layName plotterName mediaName orientCode ctbArg tailMode / guard)
   (vl-catch-all-apply
     (function
       (lambda ()
@@ -1555,13 +1560,18 @@
       )
     )
    nil)
-  (while (> (getvar "CMDACTIVE") 0) (vl-cmdf ""))
+  (setq guard 0)
+  (while (and (> (getvar "CMDACTIVE") 0) (< guard 15))
+    (vl-cmdf "")
+    (setq guard (1+ guard))
+  )
 )
 
-;; Apply Page Setup & VERIFY paper size via Layout DXF 44/45 (auto-retries prompt & media variants)
+;; Apply Page Setup & VERIFY paper size via Layout DXF 44/45 (auto-retries prompt, CTB & media variants)
 (defun arch:apply-page-setup (layName plotterName paperKey orientStr ctbName
                               / spec mediaList targetW targetH orientCode ctbArg
-                                curSize curMax targetMax ok mediaName modes mode)
+                                curSize curMax targetMax ok mediaName modes mode
+                                tryCtb ctbCandidates tryPlotter)
   (setq spec (arch:get-paper-spec paperKey))
   (setq mediaList (car spec))
   (setq targetW (cadr spec))
@@ -1570,36 +1580,66 @@
   (setq orientCode (if (= (strcase orientStr) "PORTRAIT") "_Portrait" "_Landscape"))
   (setq ctbArg (if (or (not ctbName) (= ctbName "") (= (strcase ctbName) "NONE")) "." ctbName))
 
-  (if (not (arch:has-dcl))
-    (setq mediaList (cons paperKey mediaList))
-  )
   (setq ok nil)
-  (while (and mediaList (not ok))
-    (setq mediaName (car mediaList))
-    (setq mediaList (cdr mediaList))
-    (setq modes (if (not (arch:has-dcl)) '(NON_FILE DIRECT PDF_FILE) '(PDF_FILE NON_FILE DIRECT)))
-    (while (and modes (not ok))
-      (setq mode (car modes))
-      (setq modes (cdr modes))
-      (arch:try-plot-setup layName plotterName mediaName orientCode ctbArg mode)
-      (setq curSize (arch:get-layout-paper-mm layName))
-      (setq curMax (max (car curSize) (cadr curSize)))
-      (if (< (abs (- curMax targetMax)) 6.0)
-        (setq ok T)
+  (if (not (arch:has-dcl))
+    ;; GPB-CAD fast path: try paperKey directly with requested CTB, then monochrome.ctb, then "." (None)
+    (progn
+      (setq ctbCandidates (list ctbArg))
+      (if (not (member "monochrome.ctb" ctbCandidates))
+        (setq ctbCandidates (append ctbCandidates '("monochrome.ctb")))
+      )
+      (if (not (member "." ctbCandidates))
+        (setq ctbCandidates (append ctbCandidates '(".")))
+      )
+      (foreach tryPlotter (if (= plotterName "CADCraft PDF") (list plotterName) (list plotterName "CADCraft PDF"))
+        (foreach tryCtb ctbCandidates
+          (if (not ok)
+            (progn
+              (arch:try-plot-setup layName tryPlotter paperKey orientCode tryCtb 'NON_FILE)
+              (setq curSize (arch:get-layout-paper-mm layName))
+              (setq curMax (max (car curSize) (cadr curSize)))
+              (if (< (abs (- curMax targetMax)) 6.0)
+                (progn
+                  (setq ok T)
+                  (if (/= tryCtb ctbArg)
+                    (princ (strcat "\n⚠️ ไม่พบไฟล์ Plot Style \"" ctbArg "\" ใน GPB-CAD — สลับใช้ \"" (if (= tryCtb ".") "None" tryCtb) "\" แทนเพื่อให้ได้ขนาดกระดาษ " paperKey " ถูกต้อง"))
+                  )
+                )
+              )
+            )
+          )
+        )
       )
     )
-  )
-
-  ;; Fallback plotter if user's chosen plotter didn't accept the ISO size
-  (if (and (not ok) (/= (strcase plotterName) "DWG TO PDF.PC3"))
+    ;; AutoCAD path
     (progn
-      (foreach mode '(PDF_FILE NON_FILE DIRECT)
-        (if (not ok)
-          (progn
-            (arch:try-plot-setup layName "DWG To PDF.pc3" (car (car spec)) orientCode ctbArg mode)
-            (setq curSize (arch:get-layout-paper-mm layName))
-            (setq curMax (max (car curSize) (cadr curSize)))
-            (if (< (abs (- curMax targetMax)) 6.0) (setq ok T))
+      (while (and mediaList (not ok))
+        (setq mediaName (car mediaList))
+        (setq mediaList (cdr mediaList))
+        (setq modes '(PDF_FILE NON_FILE DIRECT))
+        (while (and modes (not ok))
+          (setq mode (car modes))
+          (setq modes (cdr modes))
+          (arch:try-plot-setup layName plotterName mediaName orientCode ctbArg mode)
+          (setq curSize (arch:get-layout-paper-mm layName))
+          (setq curMax (max (car curSize) (cadr curSize)))
+          (if (< (abs (- curMax targetMax)) 6.0)
+            (setq ok T)
+          )
+        )
+      )
+      ;; Fallback plotter if user's chosen plotter didn't accept the ISO size
+      (if (and (not ok) (/= (strcase plotterName) "DWG TO PDF.PC3"))
+        (progn
+          (foreach mode '(PDF_FILE NON_FILE DIRECT)
+            (if (not ok)
+              (progn
+                (arch:try-plot-setup layName "DWG To PDF.pc3" (car (car spec)) orientCode ctbArg mode)
+                (setq curSize (arch:get-layout-paper-mm layName))
+                (setq curMax (max (car curSize) (cadr curSize)))
+                (if (< (abs (- curMax targetMax)) 6.0) (setq ok T))
+              )
+            )
           )
         )
       )
