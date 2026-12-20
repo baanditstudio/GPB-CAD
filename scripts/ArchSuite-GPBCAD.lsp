@@ -1838,6 +1838,28 @@
 
 ;; Create Scaled & Locked Viewport (Meters -> mm)
 ;; If modelCenterPt is provided, centers directly on that Model Space point at exact XP scale!
+(defun arch:set-vp-ent-scale (vpEnt denom modelCenterPt / ed vpH xpVal viewH)
+  (setq ed (entget vpEnt))
+  (if (and ed (= (cdr (assoc 0 ed)) "VIEWPORT"))
+    (progn
+      (setq vpH (cdr (assoc 41 ed)))
+      (setq xpVal (arch:calc-xp-scale denom))
+      (if (and vpH (> vpH 0.0) xpVal (> xpVal 0.0))
+        (progn
+          (setq viewH (/ (float vpH) (float xpVal)))
+          (if (assoc 45 ed)
+            (setq ed (subst (cons 45 viewH) (assoc 45 ed) ed))
+          )
+          (if (and modelCenterPt (assoc 12 ed))
+            (setq ed (subst (cons 12 (list (float (car modelCenterPt)) (float (cadr modelCenterPt)))) (assoc 12 ed) ed))
+          )
+          (entmod ed)
+        )
+      )
+    )
+  )
+)
+
 (defun arch:create-scaled-viewport (pt1 pt2 denom modelCenterPt / vpEnt xpVal oldOs)
   (setq oldOs (getvar "OSMODE"))
   (setvar "OSMODE" 0)
@@ -1846,22 +1868,26 @@
   (setq vpEnt (entlast))
   (if (and vpEnt (= (cdr (assoc 0 (entget vpEnt))) "VIEWPORT"))
     (progn
-      (vl-cmdf "_.mspace")
-      (setq xpVal (arch:calc-xp-scale denom))
-      (if modelCenterPt
+      (if (not (arch:has-dcl))
+        ;; GPB-CAD: set exact Model center (DXF 12) and view height (DXF 45 = vpH / xpVal) directly
+        (arch:set-vp-ent-scale vpEnt denom modelCenterPt)
         (progn
-          ;; Step 1: Center exact Model Space point in viewport (2-step = 100% Mac/Win safe)
-          (vl-cmdf "_.zoom" "_C" modelCenterPt "")
-          ;; Step 2: Apply exact Meter->mm XP scale around that center
-          (vl-cmdf "_.zoom" (strcat (rtos xpVal 2 6) "xp"))
-        )
-        (progn
-          (vl-cmdf "_.zoom" "_extents")
-          (vl-cmdf "_.zoom" (strcat (rtos xpVal 2 6) "xp"))
+          (vl-cmdf "_.mspace")
+          (setq xpVal (arch:calc-xp-scale denom))
+          (if modelCenterPt
+            (progn
+              (vl-cmdf "_.zoom" "_C" modelCenterPt "")
+              (vl-cmdf "_.zoom" (strcat (rtos xpVal 2 6) "xp"))
+            )
+            (progn
+              (vl-cmdf "_.zoom" "_extents")
+              (vl-cmdf "_.zoom" (strcat (rtos xpVal 2 6) "xp"))
+            )
+          )
+          (while (> (getvar "CMDACTIVE") 0) (vl-cmdf ""))
+          (vl-cmdf "_.pspace")
         )
       )
-      (while (> (getvar "CMDACTIVE") 0) (vl-cmdf ""))
-      (vl-cmdf "_.pspace")
       (vl-cmdf "_.-vports" "_lock" "_on" vpEnt "")
       (if oldOs (setvar "OSMODE" oldOs))
       vpEnt
@@ -2281,9 +2307,8 @@
       (if (and tbPath (/= tbPath ""))
         (progn
           (initget "Yes No")
-          (setq newName (getkword (strcat "\n   Auto-Fit Title Block ให้พอดีกระดาษ? [Yes/No] <" (if (= autoFit "1") "Yes" "No") ">: ")))
-          (if (= newName "Yes") (setq autoFit "1"))
-          (if (= newName "No")  (setq autoFit "0"))
+          (setq newName (getkword "\n   Auto-Fit Title Block ให้พอดีกระดาษ? (เลือก No ถ้าไฟล์กรอบขนาด 1:1 อยู่แล้ว) [Yes/No] <No>: "))
+          (if (= newName "Yes") (setq autoFit "1") (setq autoFit "0"))
         )
       )
 
@@ -2549,12 +2574,17 @@
           (setq *ARCH_LAST_SCALE* (rtos denom 2 0))
           (arch:layout-save-cfg)
           (vl-cmdf "_.-vports" "_lock" "_off" ent "")
-          (vl-cmdf "_.mspace")
-          (setq ed (entget ent))
-          (if (assoc 69 ed) (arch:safe-setvar "CVPORT" (cdr (assoc 69 ed))))
           (setq xpVal (arch:calc-xp-scale denom))
-          (vl-cmdf "_.zoom" (strcat (rtos xpVal 2 6) "xp"))
-          (vl-cmdf "_.pspace")
+          (if (not (arch:has-dcl))
+            (arch:set-vp-ent-scale ent denom nil)
+            (progn
+              (vl-cmdf "_.mspace")
+              (setq ed (entget ent))
+              (if (assoc 69 ed) (arch:safe-setvar "CVPORT" (cdr (assoc 69 ed))))
+              (vl-cmdf "_.zoom" (strcat (rtos xpVal 2 6) "xp"))
+              (vl-cmdf "_.pspace")
+            )
+          )
           (vl-cmdf "_.-vports" "_lock" "_on" ent "")
           (princ (strcat "\n[ArchSuite] ตั้งสเกล Viewport เป็น 1:" (rtos denom 2 0) " (XP=" (rtos xpVal 2 4) ") และล็อก Viewport เรียบร้อยแล้ว!"))
         )
