@@ -178,3 +178,31 @@ fn a_dynamic_block_references_attributes_are_edited_and_refedit_says_why_not() {
     let e = s.execute("refedit", &json!({ "handles": [insert.hex()] })).unwrap_err().to_string();
     assert!(e.contains("\"Door\" is a dynamic block") && e.contains("BEDIT"), "{e}");
 }
+
+#[test]
+fn copying_a_modified_dynamic_block_preserves_dynamic_parameters() {
+    let mut s = session();
+    let insert = s.doc().unwrap().model.handles()[0].hex();
+    // Modify the dynamic block once so it points at an anonymous *U block with AcDbBlockRepresentation xdict.
+    s.execute("blocks.reference.set", &json!({ "handle": insert, "name": "Visibility1", "value": "Closed" })).unwrap();
+
+    // COPY should preserve the dynamic block xdict so the copy remains dynamic and independent.
+    let copied = s.execute("copy", &json!({ "handles": [insert], "from": [0, 0], "to": [10, 0] })).unwrap();
+    let copy_h = copied["handles"][0].as_str().unwrap().to_string();
+    let info = s.execute("blocks.reference", &json!({ "handle": copy_h })).unwrap();
+    assert_eq!(info["definition"], "Door");
+    assert_eq!(info["properties"][0]["value"], "Closed");
+
+    // Editing the copy's dynamic parameter works and does not change the original.
+    s.execute("blocks.reference.set", &json!({ "handle": copy_h, "name": "Visibility1", "value": "Open" })).unwrap();
+    assert_eq!(s.execute("blocks.reference", &json!({ "handle": copy_h })).unwrap()["properties"][0]["value"], "Open");
+    assert_eq!(s.execute("blocks.reference", &json!({ "handle": insert })).unwrap()["properties"][0]["value"], "Closed");
+
+    // Same-drawing COPYCLIP + PASTECLIP also preserves dynamic block parameters.
+    s.execute("copyclip", &json!({ "handles": [insert] })).unwrap();
+    let pasted = s.execute("pasteclip", &json!({ "at": [20, 0] })).unwrap();
+    let paste_h = pasted["handles"][0].as_str().unwrap().to_string();
+    let paste_info = s.execute("blocks.reference", &json!({ "handle": paste_h })).unwrap();
+    assert_eq!(paste_info["definition"], "Door");
+    assert_eq!(paste_info["properties"][0]["value"], "Closed");
+}

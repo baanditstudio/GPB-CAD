@@ -75,6 +75,7 @@ pub fn from_active(s: &Session) -> bool {
 /// Paste the clipboard into the active drawing's current space, moved by `m`; selects and
 /// returns the new objects.
 pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
+    let same_drawing = from_active(s);
     let ents = s.clipboard.clone();
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let space = s.space();
@@ -88,10 +89,14 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         e.kind.transform(m);
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
-        out.push(e.handle);
-        copies.push((old_h, e.handle));
+        let new_h = e.handle;
+        out.push(new_h);
+        copies.push((old_h, new_h));
         if let Some(st) = d.space_mut(&space) {
             st.push(e);
+        }
+        if same_drawing {
+            super::modify::clone_entity_xdict(d, old_h, new_h);
         }
     }
     if let Some(c) = &defs

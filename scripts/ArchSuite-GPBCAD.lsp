@@ -714,12 +714,32 @@
         )
       )
     )
-    ;; Empty folder or no DCL -> fall back to native Finder file dialog
-    (progn
-      (princ (strcat "\n[ArchSuite] กำลังเปิดหน้าต่างเลือกไฟล์ " catTitle "..."))
-      (setq selectedFile (getfiled (strcat "เลือกบล็อก " catTitle) (strcat catPath "/") "dwg" 8))
-      (if selectedFile
-        (arch:insert-dwg-file selectedFile catTitle)
+    ;; No DCL (GPB-CAD) -> print numbered list of .dwg files in this category and pick by number
+    (if (and files (> (length files) 0))
+      (progn
+        (princ (strcat "\n========== [" catTitle "] พบ " (itoa (length files)) " บล็อก =========="))
+        (setq selIdx 1)
+        (foreach f files
+          (princ (strcat "\n  " (itoa selIdx) ") " (vl-filename-base f)))
+          (setq selIdx (1+ selIdx))
+        )
+        (princ "\n==========================================================")
+        (setq selIdx (getint (strcat "\nพิมพ์หมายเลขบล็อก [1-" (itoa (length files)) "] (หรือ 0 = ยกเลิก): ")))
+        (if (and selIdx (>= selIdx 1) (<= selIdx (length files)))
+          (progn
+            (setq selectedFile (strcat catPath "/" (nth (1- selIdx) files)))
+            (arch:insert-dwg-file selectedFile catTitle)
+          )
+          (princ "\n[ArchSuite] ยกเลิกการเลือกบล็อก")
+        )
+      )
+      (progn
+        (princ (strcat "\n[ArchSuite] ไม่พบไฟล์ .dwg ในโฟลเดอร์: " catPath))
+        (princ "\n[ArchSuite] หรือพิมพ์ตำแหน่งไฟล์ .dwg ด้วยตนเอง:")
+        (setq selectedFile (getfiled (strcat "เลือกบล็อก " catTitle) (strcat catPath "/") "dwg" 8))
+        (if selectedFile
+          (arch:insert-dwg-file selectedFile catTitle)
+        )
       )
     )
   )

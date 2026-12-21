@@ -117,6 +117,42 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
     Vec3::new(p.x, p.y, z.unwrap_or(0.0))
 }
 
+/// Clone an entity's extension dictionary (such as a dynamic block reference's
+/// `AcDbBlockRepresentation`) onto a copied entity in the same drawing so the copy
+/// keeps its dynamic block grips and parameters independently of the original.
+pub(crate) fn clone_entity_xdict(d: &mut cadcraft_doc::Drawing, src: Handle, dst: Handle) {
+    let Some(root) = d.foreign.entities.get(&src).and_then(|x| x.xdict) else { return };
+    let tree = d.foreign.tree(root);
+    if tree.is_empty() {
+        return;
+    }
+    let fresh: Vec<Handle> = (0..tree.len()).map(|_| d.new_handle()).collect();
+    let map: std::collections::BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
+    let src_foreign = std::sync::Arc::clone(&d.foreign);
+    let by_handle: std::collections::HashMap<Handle, &_> = src_foreign.objects.iter().map(|o| (o.handle, o)).collect();
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    for (n, h) in tree.iter().enumerate() {
+        let Some(o) = by_handle.get(h) else { continue };
+        let Some(&new_h) = fresh.get(n) else { continue };
+        let mut c = (*o).clone();
+        c.handle = new_h;
+        for t in &mut c.tags {
+            if t.code == 5 {
+                t.value = new_h.hex();
+            } else if n == 0 && t.code == 330 {
+                t.value = dst.hex();
+            } else if matches!(t.code, 320..=369 | 390..=399)
+                && let Some(old_ref) = Handle::parse_hex(t.value.trim())
+                && let Some(&mapped) = map.get(&old_ref)
+            {
+                t.value = mapped.hex();
+            }
+        }
+        foreign.objects.push(c);
+    }
+    foreign.entities.entry(dst).or_default().xdict = fresh.first().copied();
+}
+
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
@@ -135,6 +171,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             edit(&mut ne);
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
+                clone_entity_xdict(d, *h, nh);
                 out.push(nh);
                 copies.push((*h, nh));
             }
