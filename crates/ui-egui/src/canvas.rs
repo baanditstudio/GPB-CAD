@@ -39,7 +39,7 @@ use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, entity_at, hatch_at, insert_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -833,6 +833,17 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         crate::arraydlg::open_edit(app);
         return Some(true);
     }
+    // Double-click a block reference (no command running) to edit it in the Block Editor.
+    if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = insert_at(app, xf.to_world(hp), scale)
+    {
+        app.session.set_selection(vec![h]);
+        app.start("bedit");
+        return Some(true);
+    }
 
     Some(hatch_dialog)
 }
@@ -1194,8 +1205,17 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.snap_menu = mods.shift || mods.ctrl;
     }
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
+    // Otherwise, if nothing is selected yet, select the entity under the cursor so right-clicking
+    // directly on a block/hatch/polyline immediately shows its edit commands.
     if inside && pressed_secondary && idle && !app.canvas.snap_menu {
         app.canvas.grip_menu = grip_at(app, &xf, hover_pos).filter(|g| !grip_options(app, *g).is_empty());
+        if app.canvas.grip_menu.is_none()
+            && app.session.selection().is_empty()
+            && let Some(hp) = hover_pos
+            && let Some(h) = entity_at(app, xf.to_world(hp), scale)
+        {
+            app.session.set_selection(vec![h]);
+        }
     }
     let enter = crate::context_menu::in_command(app, ui, inside, pressed_secondary);
     if enter {

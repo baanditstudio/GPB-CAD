@@ -66,6 +66,19 @@ pub(super) fn array_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
     st.doc.array_params(st.doc.entity(h)?).is_some().then_some(h)
 }
 
+pub(super) fn entity_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
+    let st = app.session.state().ok()?;
+    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
+    cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, aperture)
+}
+
+pub(super) fn insert_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
+    let h = entity_at(app, w, scale)?;
+    let st = app.session.state().ok()?;
+    let e = st.doc.entity(h)?;
+    (matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)) && st.doc.array_params(e).is_none()).then_some(h)
+}
+
 #[cfg(test)]
 mod hatch_pick_tests {
     use cadcraft_engine::Session;

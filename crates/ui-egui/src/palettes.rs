@@ -51,6 +51,7 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
             (Icon::BlockCreate, "block", "Create Block"),
             (Icon::Insert, "insert", "Insert Block"),
             (Icon::BlockEdit, "bedit", "Block Editor"),
+            (Icon::BlockEdit, "refedit", "Edit Block In-Place"),
             (Icon::AttDef, "attdef", "Define Attributes"),
         ],
         &[],
@@ -1425,6 +1426,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
                 num(ui, "Scale", "scale", real(hh.scale), &mut set, &mut bad, ids);
                 num(ui, "Angle", "angle", real(hh.angle.to_degrees()), &mut set, &mut bad, ids);
+                prop_row(ui, "Area", |ui| read_only(ui, &format!("{:.4}", hatch_area(hh))));
             }
             EntityKind::Insert(i) => {
                 // A dynamic block reference shows its dynamic block's name, not its anonymous
@@ -1677,6 +1679,19 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
                 let angle = shared("hatch.angle", &|k| if let EntityKind::Hatch(h) = k { Some(realx(h.angle.to_degrees())) } else { None });
                 num(ui, "Angle", "angle", angle, &mut set, &mut bad, ids);
+                let area = shared("hatch.area", &|k| if let EntityKind::Hatch(h) = k { Some(format!("{:.4}", hatch_area(h))) } else { None });
+                prop_row(ui, "Area", |ui| read_only(ui, &area));
+                let cumulative = memo.get("hatch.cumulative_area", || {
+                    let sum: f64 = sel
+                        .iter()
+                        .filter_map(|h| match d.entity(*h).map(|x| &x.kind) {
+                            Some(EntityKind::Hatch(hh)) => Some(hatch_area(hh)),
+                            _ => None,
+                        })
+                        .sum();
+                    format!("{sum:.4}")
+                });
+                prop_row(ui, "Cumulative area", |ui| read_only(ui, &cumulative));
             }
             EntityKind::Insert(_) => {
                 // A dynamic block reference shows its dynamic block's name, as with one reference;
@@ -1738,6 +1753,21 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(p) = att_set {
         let _ = app.run("attedit", p);
     }
+}
+
+/// Exact area of a Hatch (accounting for arcs and island parity), matching `AREA`.
+pub(crate) fn hatch_area(hh: &cadcraft_doc::Hatch) -> f64 {
+    let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
+    let geoms: Vec<cadcraft_geom::Polyline> =
+        kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| cadcraft_geom::Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<cadcraft_geom::Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    let mut area = 0.0;
+    for (i, g) in geoms.iter().enumerate() {
+        let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
+        let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
+        area += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
+    }
+    area
 }
 
 #[cfg(test)]

@@ -18,7 +18,10 @@ struct LpmState {
     /// 0 = All, 1 = All Used Layers.
     filter: u8,
     search: String,
+    /// Anchor / primary selected layer.
     selected: Option<String>,
+    /// All selected layers (for Shift/Cmd/Ctrl multi-select and Select All).
+    multi: Vec<String>,
     /// (layer, buffer) while renaming.
     renaming: Option<(String, String)>,
     /// (layer, buffer) while editing the description.
@@ -26,6 +29,81 @@ struct LpmState {
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
+}
+
+impl LpmState {
+    fn is_selected(&self, name: &str) -> bool {
+        if self.multi.is_empty() {
+            self.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(name))
+        } else {
+            self.multi.iter().any(|s| s.eq_ignore_ascii_case(name))
+        }
+    }
+
+    fn select_one(&mut self, name: String) {
+        self.selected = Some(name.clone());
+        self.multi.clear();
+        self.multi.push(name);
+    }
+
+    fn toggle(&mut self, name: String) {
+        if self.multi.is_empty()
+            && let Some(prev) = self.selected.clone()
+        {
+            self.multi.push(prev);
+        }
+        if let Some(pos) = self.multi.iter().position(|s| s.eq_ignore_ascii_case(&name)) {
+            self.multi.remove(pos);
+            if self.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&name)) {
+                self.selected = self.multi.last().cloned();
+            }
+        } else {
+            self.multi.push(name.clone());
+            self.selected = Some(name);
+        }
+    }
+
+    fn select_range(&mut self, shown: &[String], target: &str) {
+        let Some(end) = shown.iter().position(|n| n.eq_ignore_ascii_case(target)) else {
+            self.select_one(target.to_string());
+            return;
+        };
+        let start = self
+            .selected
+            .as_deref()
+            .and_then(|a| shown.iter().position(|n| n.eq_ignore_ascii_case(a)))
+            .unwrap_or(end);
+        let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+        self.multi = shown[lo..=hi].to_vec();
+        if self.selected.is_none() {
+            self.selected = Some(target.to_string());
+        }
+    }
+
+    fn select_all(&mut self, shown: &[String]) {
+        self.multi = shown.to_vec();
+        if self.selected.is_none() {
+            self.selected = shown.first().cloned();
+        }
+    }
+
+    /// Layers affected when editing a property on `clicked`: all selected layers if `clicked`
+    /// is part of a multi-selection, otherwise just `clicked`.
+    fn targets_for(&self, clicked: &str) -> Vec<String> {
+        if self.multi.len() > 1 && self.multi.iter().any(|s| s.eq_ignore_ascii_case(clicked)) {
+            self.multi.clone()
+        } else {
+            vec![clicked.to_string()]
+        }
+    }
+
+    fn selected_count(&self) -> usize {
+        if !self.multi.is_empty() {
+            self.multi.len()
+        } else {
+            usize::from(self.selected.is_some())
+        }
+    }
 }
 
 fn rgb32(r: Rgb) -> Color32 {
@@ -246,6 +324,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .filter(|l| st.filter == 0 || used.contains(&l.name.to_ascii_lowercase()))
         .filter(|l| q.is_empty() || crate_wild(&q, &l.name.to_lowercase()))
         .collect();
+    let shown_names: Vec<String> = shown.iter().map(|l| l.name.clone()).collect();
     let title = match &vp {
         Some(_) => "Layer Properties Manager — current viewport",
         None => "Layer Properties Manager",
@@ -257,6 +336,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .min_width(640.0)
         .resizable(true)
         .show(ctx, |ui| {
+            // Cmd/Ctrl+A selects all displayed layers when no text box is focused.
+            if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
+                st.select_all(&shown_names);
+            }
             // ----- tool row -----
             ui.horizontal(|ui| {
                 if icons::button(ui, Icon::Plus, 24.0, "New Layer", false).clicked() {
@@ -267,17 +350,31 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     let name = format!("Layer{n}");
                     actions.push(("layer.new", json!({ "name": name })));
                     st.renaming = Some((name.clone(), name.clone()));
-                    st.selected = Some(name);
+                    st.select_one(name);
                 }
-                if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked()
-                    && let Some(s) = &st.selected
-                {
-                    actions.push(("layer.delete", json!({ "name": s })));
+                if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked() {
+                    let del_targets: Vec<String> = if !st.multi.is_empty() {
+                        st.multi.clone()
+                    } else if let Some(s) = &st.selected {
+                        vec![s.clone()]
+                    } else {
+                        Vec::new()
+                    };
+                    for s in del_targets {
+                        actions.push(("layer.delete", json!({ "name": s })));
+                    }
                 }
                 if icons::button(ui, Icon::MakeCurrent, 24.0, "Set Current", false).clicked()
                     && let Some(s) = &st.selected
                 {
                     actions.push(("layer.current", json!({ "name": s })));
+                }
+                if ui
+                    .button(crate::tl!("Select All"))
+                    .on_hover_text(crate::tl!("Select all displayed layers (Ctrl/Cmd+A) to edit color or properties together"))
+                    .clicked()
+                {
+                    st.select_all(&shown_names);
                 }
                 ui.separator();
                 // Layer states.
@@ -388,6 +485,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                             viewport: vp.as_ref(),
                                             linetypes: &linetypes,
                                             library: &library,
+                                            shown_names: &shown_names,
                                             state: &mut st,
                                             actions: &mut actions,
                                         },
@@ -411,6 +509,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .small()
                     .color(t.text_dim),
                 );
+                let sel_count = st.selected_count();
+                if sel_count > 1 {
+                    ui.label(
+                        RichText::new(format!("   ({sel_count} selected — color/property edits apply to all selected)"))
+                            .small()
+                            .color(t.accent),
+                    );
+                }
             });
         });
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
@@ -427,23 +533,31 @@ struct LayerRow<'a> {
     viewport: Option<&'a (Handle, cadcraft_doc::Viewport)>,
     linetypes: &'a cadcraft_doc::NamedList<cadcraft_doc::Linetype>,
     library: &'a [String],
+    shown_names: &'a [String],
     state: &'a mut LpmState,
     actions: &'a mut Vec<(&'static str, Value)>,
 }
 
 fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
-    let LayerRow { layer: l, current: cur, used, viewport: vp, linetypes, library, state: st, actions } = args;
+    let LayerRow { layer: l, current: cur, used, viewport: vp, linetypes, library, shown_names, state: st, actions } = args;
     let t = Tokens::get();
-    let name = layer_identity(ui, l, cur, used, st, actions);
+    let name = layer_identity(ui, l, cur, used, shown_names, st, actions);
+    let targets = st.targets_for(&name);
     // On / Freeze / Lock / Plot.
     if icons::button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "on": !l.on })));
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "on": !l.on })));
+        }
     }
     if icons::button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "frozen": !l.frozen })));
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "frozen": !l.frozen })));
+        }
     }
     if icons::button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "locked": !l.locked })));
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "locked": !l.locked })));
+        }
     }
     let pr = icons::button(ui, Icon::Plot, 20.0, if l.plot { "Plot (click: do not plot)" } else { "Do not plot (click: plot)" }, false);
     if !l.plot {
@@ -451,11 +565,16 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         ui.painter().line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.6, Color32::from_rgb(0xe0, 0x50, 0x50)));
     }
     if pr.clicked() {
-        actions.push(("layer.set", json!({ "name": name, "plot": !l.plot })));
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "plot": !l.plot })));
+        }
     }
     // Color.
     if let Some(c) = color_button(ui, egui::Id::unique(("lpm_color", &name)), l.color, false, 96.0) {
-        actions.push(("layer.set", json!({ "name": name, "color": c.name() })));
+        let cname = c.name();
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "color": cname })));
+        }
     }
     // Linetype.
     let lt_resp = ui
@@ -488,7 +607,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                 lt_sample(ui.painter(), Rect::from_min_size(pos2(r.left() + 4.0, r.top()), vec2(50.0, r.height())), Some(lt), t.text);
                 ui.painter().text(pos2(r.left() + 62.0, r.center().y), egui::Align2::LEFT_CENTER, &lt.name, crate::theme::body(), t.text);
                 if resp.on_hover_text(&lt.description).clicked() {
-                    actions.push(("layer.set", json!({ "name": name, "linetype": lt.name })));
+                    for tgt in &targets {
+                        actions.push(("layer.set", json!({ "name": tgt, "linetype": lt.name })));
+                    }
                     ui.close();
                 }
             }
@@ -499,7 +620,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                         for n in library {
                             if ui.button(n).clicked() {
                                 actions.push(("linetype", json!({ "load": n })));
-                                actions.push(("layer.set", json!({ "name": name, "linetype": n })));
+                                for tgt in &targets {
+                                    actions.push(("layer.set", json!({ "name": tgt, "linetype": n })));
+                                }
                                 ui.close();
                             }
                         }
@@ -555,7 +678,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                             Lineweight::Mm100(v) => json!(f64::from(v) / 100.0),
                             _ => json!("Default"),
                         };
-                        actions.push(("layer.set", json!({ "name": name, "lineweight": v })));
+                        for tgt in &targets {
+                            actions.push(("layer.set", json!({ "name": tgt, "lineweight": v })));
+                        }
                         ui.close();
                     }
                 }
@@ -569,7 +694,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         ui.data_mut(|d| d.insert_temp(tid, tr));
     }
     if (r.drag_stopped() || r.lost_focus()) && tr != l.transparency {
-        actions.push(("layer.set", json!({ "name": name, "transparency": tr })));
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "transparency": tr })));
+        }
         ui.data_mut(|d| d.remove::<u8>(tid));
     } else if !r.dragged() && !r.has_focus() {
         ui.data_mut(|d| d.remove::<u8>(tid));
@@ -579,15 +706,24 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         let vf = v.frozen_layers.iter().any(|f| f.eq_ignore_ascii_case(&name));
         if icons::button(ui, if vf { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in the current viewport", false).clicked() {
             let key = if vf { "thaw" } else { "freeze" };
-            actions.push(("vplayer", json!({ "handle": h.hex(), key: [name] })));
+            actions.push(("vplayer", json!({ "handle": h.hex(), key: targets })));
         }
         let vc = v.layer_colors.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, c)| *c);
         ui.horizontal(|ui| {
             if let Some(c) = color_button(ui, egui::Id::unique(("lpm_vpcolor", &name)), vc.unwrap_or(l.color), false, 96.0) {
-                actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): c.name() } })));
+                let mut map = serde_json::Map::new();
+                let cname = c.name();
+                for tgt in &targets {
+                    map.insert(tgt.clone(), json!(cname));
+                }
+                actions.push(("vplayer", json!({ "handle": h.hex(), "colors": Value::Object(map) })));
             }
             if vc.is_some() && ui.small_button("×").on_hover_text(crate::tl!("Remove the viewport override")).clicked() {
-                actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): Value::Null } })));
+                let mut map = serde_json::Map::new();
+                for tgt in &targets {
+                    map.insert(tgt.clone(), Value::Null);
+                }
+                actions.push(("vplayer", json!({ "handle": h.hex(), "colors": Value::Object(map) })));
             }
         });
     }
@@ -599,7 +735,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         ui.painter().rect_filled(Rect::from_min_size(r.right_bottom() - vec2(7.0, 7.0), vec2(6.0, 6.0)), 1.0, t.icon_accent);
     }
     if nvf.clicked() {
-        actions.push(("layer.set", json!({ "name": name, "newVpFreeze": !l.vp_freeze_new })));
+        for tgt in &targets {
+            actions.push(("layer.set", json!({ "name": tgt, "newVpFreeze": !l.vp_freeze_new })));
+        }
     }
     // Description (double-click to edit).
     match st.describing.clone() {
@@ -634,6 +772,7 @@ fn layer_identity(
     l: &Layer,
     cur: &str,
     used: &std::collections::HashSet<String>,
+    shown_names: &[String],
     st: &mut LpmState,
     actions: &mut Vec<(&'static str, Value)>,
 ) -> String {
@@ -641,7 +780,7 @@ fn layer_identity(
     let name = l.name.clone();
     let current = name.eq_ignore_ascii_case(cur);
     let is_used = used.contains(&name.to_ascii_lowercase());
-    let selected = st.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&name));
+    let selected = st.is_selected(&name);
     // Status.
     let (sr, sresp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
     if selected {
@@ -671,7 +810,7 @@ fn layer_identity(
                 let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if !cancel && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
-                    st.selected = Some(buf.trim().to_string());
+                    st.select_one(buf.trim().to_string());
                 }
                 st.renaming = None;
             } else {
@@ -687,7 +826,14 @@ fn layer_identity(
             }
             ui.painter().text(pos2(nr.left() + 4.0, nr.center().y), egui::Align2::LEFT_CENTER, &name, crate::theme::body(), t.text);
             if r.clicked() {
-                st.selected = Some(name.clone());
+                let mods = ui.input(|i| i.modifiers);
+                if mods.shift {
+                    st.select_range(shown_names, &name);
+                } else if mods.command {
+                    st.toggle(name.clone());
+                } else {
+                    st.select_one(name.clone());
+                }
             }
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
                 st.renaming = Some((name.clone(), name.clone()));
@@ -702,7 +848,19 @@ fn layer_identity(
                     ui.close();
                 }
                 if ui.button(crate::tl!("Delete Layer")).clicked() {
-                    actions.push(("layer.delete", json!({ "name": name })));
+                    for tgt in st.targets_for(&name) {
+                        actions.push(("layer.delete", json!({ "name": tgt })));
+                    }
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(crate::tl!("Select All")).clicked() {
+                    st.select_all(shown_names);
+                    ui.close();
+                }
+                if ui.button(crate::tl!("Clear Selection")).clicked() {
+                    st.selected = None;
+                    st.multi.clear();
                     ui.close();
                 }
             });

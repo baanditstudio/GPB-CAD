@@ -2170,6 +2170,91 @@
   centers
 )
 
+;; Friendly CLI Title Block picker: shows numbered .dwg files from Title Block / last-used folder,
+;; plus Enter (Last), B (Finder/Explorer dialog via getfiled), and N (None).
+(defun arch:pick-titleblock-cli (curPath / dirs d files f full candList idx ans up num picked startDir)
+  (setq dirs '())
+  (if (and curPath (/= curPath "") (vl-filename-directory curPath))
+    (setq dirs (append dirs (list (vl-filename-directory curPath))))
+  )
+  (if *ARCH_LIB_ROOT*
+    (setq dirs (append dirs (list
+      (strcat *ARCH_LIB_ROOT* "/TitleBlocks")
+      (strcat *ARCH_LIB_ROOT* "/TitleBlock")
+      (strcat *ARCH_LIB_ROOT* "/Title_Block")
+      (strcat *ARCH_LIB_ROOT* "/00_TitleBlock")
+    )))
+  )
+  (if *ARCH_ROOT*
+    (setq dirs (append dirs (list (strcat *ARCH_ROOT* "/TitleBlocks") (strcat *ARCH_ROOT* "/TitleBlock"))))
+  )
+  (setq candList '())
+  (if (and curPath (/= curPath "") (findfile curPath))
+    (setq candList (list curPath))
+  )
+  (foreach d dirs
+    (if (and d (vl-file-directory-p d))
+      (progn
+        (setq files (vl-directory-files d "*.dwg" 1))
+        (if files
+          (foreach f (vl-sort files '<)
+            (setq full (strcat d "/" f))
+            (if (not (member full candList))
+              (setq candList (append candList (list full)))
+            )
+          )
+        )
+      )
+    )
+  )
+  (setq startDir
+    (cond
+      ((and curPath (/= curPath "") (vl-filename-directory curPath)) (strcat (vl-filename-directory curPath) "/"))
+      ((and *ARCH_LIB_ROOT* (vl-file-directory-p *ARCH_LIB_ROOT*)) (strcat *ARCH_LIB_ROOT* "/"))
+      (t "")
+    )
+  )
+  (princ "\n========== [4) เลือก Title Block (.dwg)] ==========")
+  (setq idx 1)
+  (foreach f candList
+    (princ (strcat "\n  " (itoa idx) ") " (vl-filename-base f)
+                   (if (and curPath (= f curPath)) "  [ล่าสุด]" "")))
+    (setq idx (1+ idx))
+  )
+  (princ "\n  B) เปิดหน้าต่าง Finder/Explorer เลือกไฟล์อื่น...")
+  (princ "\n  N) ไม่ใส่ Title Block")
+  (princ "\n===================================================")
+  (setq ans (getstring (strcat "\nพิมพ์หมายเลข [1-" (itoa (max 1 (length candList))) "] / B=เลือกไฟล์ / N=ไม่ใส่ <"
+                               (if (and curPath (/= curPath "")) (vl-filename-base curPath) "B") ">: ")))
+  (if (not ans) (setq ans ""))
+  (setq up (strcase (vl-string-trim " \t" ans)))
+  (cond
+    ((= up "")
+     (if (and curPath (/= curPath ""))
+       curPath
+       (progn
+         (setq picked (getfiled "เลือกไฟล์ Title Block (.dwg)" startDir "dwg" 8))
+         (if picked picked "")
+       )
+     )
+    )
+    ((or (= up "N") (= up "NONE") (= up "0"))
+     ""
+    )
+    ((or (= up "B") (= up "BROWSE"))
+     (setq picked (getfiled "เลือกไฟล์ Title Block (.dwg)" startDir "dwg" 8))
+     (if picked picked "")
+    )
+    (t
+     (setq num (atoi up))
+     (if (and (>= num 1) (<= num (length candList)))
+       (nth (1- num) candList)
+       (if (findfile ans) ans (if (and curPath (/= curPath "")) curPath ""))
+     )
+    )
+  )
+)
+
 (defun c:ALAYOUT (/ dclFile dclId dlgStatus
                     paperList orientList plotterList ctbList scaleList
                     selPaper selOrient selPlotter selCtb selScale customScale
@@ -2365,24 +2450,8 @@
         (newName (setq customScale newName))
       )
 
-      (initget "Browse Last None")
-      (setq newName (getkword (strcat "\n4) ใส่ Title Block (.dwg) [Browse/Last/None] <" (if (and tbPath (/= tbPath "")) "Last" "Browse") ">: ")))
-      (if (not newName) (setq newName (if (and tbPath (/= tbPath "")) "Last" "Browse")))
-      (cond
-        ((= newName "Browse")
-         (setq newName
-           (getfiled "เลือกไฟล์ Title Block (.dwg)"
-                     (if (and tbPath (/= tbPath "") (vl-filename-directory tbPath))
-                       (strcat (vl-filename-directory tbPath) "/")
-                       (strcat *ARCH_LIB_ROOT* "/")
-                     )
-                     "dwg" 8))
-         (if newName (setq tbPath newName) (setq tbPath ""))
-        )
-        ((= newName "None")
-         (setq tbPath "")
-        )
-      )
+      ;; 4) Title Block: scan known Title Block folders + last used folder, show numbered list + Browse (Finder/Explorer)
+      (setq tbPath (arch:pick-titleblock-cli tbPath))
       (if (and tbPath (/= tbPath ""))
         (progn
           (initget "Yes No")

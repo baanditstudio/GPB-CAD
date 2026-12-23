@@ -463,11 +463,21 @@ fn wait_with(ctx: &mut Ctx<'_>, kind: GetKind, message: String, base: Option<[f6
     Ok(Flow::Wait(Need::Get(GetRequest { kind, message, base, initget, first: None, file: Box::new(file) })))
 }
 
-/// `(getfiled title default ext flags)`: a file name, asked at the command line (no dialog opens
-/// from LISP, as with FILEDIA 0). A bare name gets `ext`; Enter takes `default`, or gives nil
-/// without one. Flag 1 asks for a new file (Save As), and an existing one is replaced only after
-/// Yes unless flag 32 is set; otherwise the file must exist. With flag 16, or a default ending in a
-/// path delimiter, the default is the folder relative names are in.
+/// Native OS file picker callback installed by the desktop app for `(getfiled)` when `FILEDIA != 0`.
+pub type NativeFilePicker = fn(title: &str, dir: &str, default_name: &str, ext: &str, save: bool) -> Option<String>;
+
+static NATIVE_FILE_PICKER: std::sync::OnceLock<NativeFilePicker> = std::sync::OnceLock::new();
+
+/// Register a native OS file dialog handler for AutoLISP `(getfiled)` (desktop builds only).
+pub fn set_native_file_picker(picker: NativeFilePicker) {
+    let _ = NATIVE_FILE_PICKER.set(picker);
+}
+
+/// `(getfiled title default ext flags)`: opens a native file dialog when registered by the desktop
+/// app and `FILEDIA != 0`, otherwise asks at the command line. A bare name gets `ext`; Enter takes
+/// `default`, or gives nil without one. Flag 1 asks for a new file (Save As), and an existing one
+/// is replaced only after Yes unless flag 32 is set; otherwise the file must exist. With flag 16,
+/// or a default ending in a path delimiter, the default is the folder relative names are in.
 pub fn getfiled(ctx: &mut Ctx<'_>, args: Vec<Value>) -> Result<Flow, LispError> {
     let [title, default, ext, flags] = args.as_slice() else { return Err(args_err(args.len() < 4)) };
     let s = |v: &Value| match v {
@@ -483,6 +493,16 @@ pub fn getfiled(ctx: &mut Ctx<'_>, args: Vec<Value>) -> Result<Flow, LispError> 
     let title = if title.is_empty() { "Enter file name".to_string() } else { title.trim_end_matches([' ', ':']).to_string() };
     // Flag 16, or a default ending in a path delimiter: the default is a folder, not a file name.
     let (dir, default) = if flags & 16 != 0 || default.ends_with(['/', '\\']) { (default, String::new()) } else { (String::new(), default) };
+    let filedia = ctx.s.doc().ok().map_or(1, |d| d.header.i64("FILEDIA", 1));
+    if filedia != 0
+        && let Some(picker) = NATIVE_FILE_PICKER.get()
+    {
+        let picked = picker(&title, &dir, &default, &ext, flags & 1 != 0);
+        return Ok(Flow::Value(match picked {
+            Some(path) => Value::Str(path.into()),
+            None => Value::Nil,
+        }));
+    }
     let message = if default.is_empty() { format!("{title}: ") } else { format!("{title} <{default}>: ") };
     // Flag 32: a new file may replace one that is there without asking.
     let file = FileAsk { ext, default, dir, confirm: flags & 32 == 0, replace: None };

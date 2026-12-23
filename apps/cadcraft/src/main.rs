@@ -216,6 +216,26 @@ pub fn install_io() {
     cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
     cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
     cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
+    cadcraft_engine::lisp::input::set_native_file_picker(lisp_pick_file);
+}
+
+fn lisp_pick_file(title: &str, dir: &str, default_name: &str, ext: &str, save: bool) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if !dir.is_empty() {
+        let p = std::path::Path::new(dir);
+        if p.is_dir() {
+            dialog = dialog.set_directory(p);
+        }
+    }
+    if !default_name.is_empty() {
+        dialog = dialog.set_file_name(default_name);
+    }
+    if !ext.is_empty() {
+        let label = format!("{} (*.{})", ext.to_ascii_uppercase(), ext);
+        dialog = dialog.add_filter(&label, &[ext]);
+    }
+    let picked = if save { dialog.save_file() } else { dialog.pick_file() };
+    picked.map(|p| p.to_string_lossy().to_string())
 }
 
 fn services() -> Services {

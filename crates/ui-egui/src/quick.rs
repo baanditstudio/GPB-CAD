@@ -403,6 +403,10 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                         }
                         ui.end_row();
                     }
+                    Some(EntityKind::Hatch(hh)) => {
+                        ro_row(ui, "Pattern", hh.pattern.clone());
+                        ro_row(ui, "Area", format!("{:.4}", crate::palettes::hatch_area(hh)));
+                    }
                     _ => {}
                 }
             });
