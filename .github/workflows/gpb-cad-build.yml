@@ -7,6 +7,14 @@ on:
         description: "Optional version override (empty uses Cargo.toml)"
         type: string
         default: ""
+      platform:
+        description: "Target platform to build (all, macos, windows)"
+        type: choice
+        default: "all"
+        options:
+          - all
+          - macos
+          - windows
   push:
     tags:
       - "v*"
@@ -17,6 +25,7 @@ permissions:
 jobs:
   windows-x64:
     name: Windows x64 (MSI + Portable ZIP)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +59,8 @@ jobs:
 
   macos-universal:
     name: macOS Universal (Intel + Apple Silicon DMG)
-    runs-on: macos-15-intel
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos' }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
