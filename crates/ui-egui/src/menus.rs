@@ -486,6 +486,30 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 Ok(Value::Null)
             });
         }
+        "imageattach" | "iat" if no_path => {
+            if app.services.no_file_system {
+                let hint = "IMAGEATTACH: there is no file system here; drop an image file on the window";
+                app.session.echo(hint.to_string());
+                app.set_status(hint);
+                return Some(Ok(Value::Null));
+            }
+            return app.pick_then(Pick::Image, |app, path| {
+                let (at, width) = app
+                    .session
+                    .state()
+                    .map(|st| {
+                        let v = st.view();
+                        let w = (v.height * 0.5).max(1.0);
+                        ([v.center.x - w * 0.5, v.center.y - w * 0.5], w)
+                    })
+                    .unwrap_or(([0.0, 0.0], 100.0));
+                let res = app.run("imageattach", json!({ "path": path, "at": at, "width": width }))?;
+                if let Some(h) = res.get("handle").and_then(Value::as_str).and_then(cadcraft_doc::Handle::parse_hex) {
+                    app.session.set_selection(vec![h]);
+                }
+                Ok(res)
+            });
+        }
         // Pick a template (.dwt or .dxf) and start a new drawing from it.
         "ui.newtemplate" => app
             .pick_then_open(Pick::Open, |app, p| app.session.execute("new", &json!({ "template": p })).map_err(|e| e.to_string()))

@@ -124,13 +124,16 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let renames = Renames::new(renames);
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
+    let mut entity_map: BTreeMap<Handle, Handle> = BTreeMap::new();
     for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
+            let old_h = e.handle;
             let e = adopt(&mut d, src, e, &renames);
+            entity_map.insert(old_h, e.handle);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
@@ -139,7 +142,9 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
     for e in src.model.iter() {
+        let old_h = e.handle;
         let e = adopt(&mut d, src, e, &renames);
+        entity_map.insert(old_h, e.handle);
         d.ensure_layer(&e.common.layer);
         ents.push(e);
     }
@@ -150,6 +155,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    adopt_dynamic_block_data(&mut d, src, &name, &renames, &entity_map);
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
     }
@@ -200,6 +206,11 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
         let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
             todo.extend(referenced_block(e));
+            if matches!(e.kind, EntityKind::Insert(_))
+                && let Some(r) = cadcraft_doc::dynblock::reference(d, e.handle)
+            {
+                todo.push(r.definition);
+            }
             match &e.kind {
                 EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
                 EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
@@ -216,6 +227,11 @@ fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
     let mut roots: Vec<String> = Vec::new();
     for e in src.model.iter() {
         roots.extend(referenced_block(e));
+        if matches!(e.kind, EntityKind::Insert(_))
+            && let Some(r) = cadcraft_doc::dynblock::reference(src, e.handle)
+        {
+            roots.push(r.definition);
+        }
         match &e.kind {
             EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
             EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
@@ -379,6 +395,141 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
     e
 }
 
+/// Find or allocate a `BLOCK_RECORD` target handle for `block_name` in `d.foreign.targets`.
+fn ensure_block_record_target(d: &mut Drawing, block_name: &str) -> Handle {
+    let key = ("BLOCK_RECORD".to_string(), block_name.trim().to_ascii_uppercase());
+    if let Some((&h, _)) = d.foreign.targets.iter().find(|(_, v)| **v == key) {
+        return h;
+    }
+    let h = d.new_handle();
+    Arc::make_mut(&mut d.foreign).targets.insert(h, key);
+    h
+}
+
+/// Adopt a foreign object tree rooted at `root` from `src_foreign` into `d.foreign`, remapping
+/// internal tree pointers to fresh handles, the root's owner (tag 330) to `owner`, and external
+/// handle references (entities inside blocks, `BLOCK_RECORD` targets) through `extra_map`.
+fn adopt_tree_with_remap(
+    d: &mut Drawing,
+    src_foreign: &cadcraft_doc::foreign::Foreign,
+    root: Handle,
+    owner: Handle,
+    extra_map: &BTreeMap<Handle, Handle>,
+) -> Option<Handle> {
+    let tree = src_foreign.tree(root);
+    if tree.is_empty() {
+        return None;
+    }
+    let fresh: Vec<Handle> = (0..tree.len()).map(|_| d.new_handle()).collect();
+    let tree_map: BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
+    let by_handle: std::collections::HashMap<Handle, &_> = src_foreign.objects.iter().map(|o| (o.handle, o)).collect();
+    let foreign = Arc::make_mut(&mut d.foreign);
+    let mut kinds = Vec::new();
+    for (n, old_obj_h) in tree.iter().enumerate() {
+        let Some(o) = by_handle.get(old_obj_h) else { continue };
+        let Some(&new_h) = fresh.get(n) else { continue };
+        let mut c = (*o).clone();
+        c.handle = new_h;
+        for t in &mut c.tags {
+            if t.code == 5 {
+                t.value = new_h.hex();
+            } else if n == 0 && t.code == 330 {
+                t.value = owner.hex();
+            } else if matches!(t.code, 320..=369 | 390..=399) {
+                let to = Handle::parse_hex(t.value.trim())
+                    .and_then(|h| tree_map.get(&h).copied().or_else(|| extra_map.get(&h).copied()));
+                t.value = to.map_or_else(|| "0".to_string(), Handle::hex);
+            }
+        }
+        kinds.push(c.kind.clone());
+        foreign.objects.push(c);
+    }
+    for k in kinds {
+        let named = |c: &Vec<cadcraft_doc::RawTag>| c.iter().any(|t| t.code == 1 && t.value.eq_ignore_ascii_case(&k));
+        if !foreign.classes.iter().any(named) {
+            foreign.classes.extend(src_foreign.classes.iter().filter(|c| named(c)).cloned());
+        }
+    }
+    fresh.first().copied()
+}
+
+/// Copy Dynamic Block metadata (`BLOCK_RECORD` `ACAD_ENHANCEDBLOCK` evaluation graphs and
+/// `INSERT` `AcDbBlockRepresentation` extension dictionaries) from `src` into `d`, remapping
+/// entity and `BLOCK_RECORD` handles to their new handles in `d`.
+fn adopt_dynamic_block_data(
+    d: &mut Drawing,
+    src: &Drawing,
+    wrapper_name: &str,
+    renames: &Renames,
+    entity_map: &BTreeMap<Handle, Handle>,
+) {
+    // Map source BLOCK_RECORD handles to target BLOCK_RECORD handles in `d.foreign.targets`.
+    let mut extra_map = entity_map.clone();
+    for (&old_h, (kind, old_name)) in &src.foreign.targets {
+        if kind != "BLOCK_RECORD" {
+            continue;
+        }
+        let dst_name = if old_name.eq_ignore_ascii_case("*MODEL_SPACE") {
+            Some(wrapper_name.to_string())
+        } else if let Some(renamed) = renames.get(old_name) {
+            Some(renamed.clone())
+        } else if d.block(old_name).is_some() {
+            Some(old_name.clone())
+        } else {
+            None
+        };
+        if let Some(dst_name) = dst_name {
+            let dst_h = ensure_block_record_target(d, &dst_name);
+            extra_map.insert(old_h, dst_h);
+        }
+    }
+
+    // 1. Copy BLOCK_RECORD xdict (e.g. ACAD_ENHANCEDBLOCK) for each copied block definition.
+    for (from, to) in &renames.exact {
+        let src_key = ("BLOCK_RECORD".to_string(), from.trim().to_ascii_uppercase());
+        let Some(src_extra) = src.foreign.records.get(&src_key) else { continue };
+        let Some(root) = src_extra.xdict else { continue };
+        let owner = ensure_block_record_target(d, to);
+        if let Some(new_root) = adopt_tree_with_remap(d, &src.foreign, root, owner, &extra_map) {
+            let dst_key = ("BLOCK_RECORD".to_string(), to.trim().to_ascii_uppercase());
+            let rec = Arc::make_mut(&mut d.foreign).records.entry(dst_key).or_default();
+            rec.xdict = Some(new_root);
+            if rec.xdata.is_empty() && !src_extra.xdata.is_empty() {
+                rec.xdata = src_extra.xdata.clone();
+            }
+        }
+    }
+
+    // 2. If the source drawing's *MODEL_SPACE itself carries ACAD_ENHANCEDBLOCK (WBLOCK dynamic block),
+    //    attach it to the newly defined wrapper block's BLOCK_RECORD.
+    let ms_key = ("BLOCK_RECORD".to_string(), "*MODEL_SPACE".to_string());
+    if let Some(src_extra) = src.foreign.records.get(&ms_key)
+        && let Some(root) = src_extra.xdict
+    {
+        let owner = ensure_block_record_target(d, wrapper_name);
+        if let Some(new_root) = adopt_tree_with_remap(d, &src.foreign, root, owner, &extra_map) {
+            let dst_key = ("BLOCK_RECORD".to_string(), wrapper_name.trim().to_ascii_uppercase());
+            let rec = Arc::make_mut(&mut d.foreign).records.entry(dst_key).or_default();
+            rec.xdict = Some(new_root);
+            if rec.xdata.is_empty() && !src_extra.xdata.is_empty() {
+                rec.xdata = src_extra.xdata.clone();
+            }
+        }
+    }
+
+    // 3. Copy entity extension dictionaries (e.g. INSERT AcDbBlockRepresentation) for adopted
+    //    entities that don't already have one copied (AttDef is already handled in `adopt`).
+    for (&old_h, &new_h) in entity_map {
+        if d.foreign.entities.get(&new_h).and_then(|x| x.xdict).is_some() {
+            continue;
+        }
+        let Some(root) = src.foreign.entities.get(&old_h).and_then(|x| x.xdict) else { continue };
+        if let Some(new_root) = adopt_tree_with_remap(d, &src.foreign, root, new_h, &extra_map) {
+            Arc::make_mut(&mut d.foreign).entities.entry(new_h).or_default().xdict = Some(new_root);
+        }
+    }
+}
+
 /// Replace block reference `h` by the objects of its block (an exploded insertion).
 pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> {
     let space = s.space();
@@ -388,10 +539,15 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     d.remove_entity(h);
     let mut out = Vec::new();
     for mut p in parts {
+        let old_h = p.handle;
         p.handle = d.new_handle();
-        out.push(p.handle);
+        let new_h = p.handle;
+        out.push(new_h);
         if let Some(st) = d.space_mut(&space) {
             st.push(p);
+        }
+        if old_h.0 != 0 {
+            crate::cmd::modify::clone_entity_xdict(d, old_h, new_h);
         }
     }
     Ok(out)

@@ -270,13 +270,18 @@ pub(crate) fn explode_with(
         let d = s.doc_mut()?;
         let Some(removed) = d.remove_entity(*h) else { continue };
         for mut p in parts {
+            let old_h = p.handle;
             if own_pieces {
                 p.common.xdata.clear();
             }
             p.handle = d.new_handle();
-            out.push(p.handle);
+            let new_h = p.handle;
+            out.push(new_h);
             if let Some(st) = d.space_mut(&space) {
                 st.push(p);
+            }
+            if !own_pieces && old_h.0 != 0 {
+                super::transform::clone_entity_xdict(d, old_h, new_h);
             }
         }
         if !own_pieces && let Some(names) = s.record_names() {

@@ -64,6 +64,11 @@ pub const SNAP: &str = "snap:";
 pub const DIM_STYLE: &str = "dimstyle:";
 /// Precision ▸ item: the selected dimensions show this many decimal places (an override).
 pub const DIM_PRECISION: &str = "dimprecision:";
+/// Viewport quick lock/unlock items.
+pub const VP_LOCK: &str = "vp:lock";
+pub const VP_UNLOCK: &str = "vp:unlock";
+/// XCLIPFRAME quick toggle items (`xclipframe:0`, `xclipframe:1`, `xclipframe:2`).
+pub const XCLIP_FRAME: &str = "xclipframe:";
 
 fn item(app: &CadApp, id: &str, label: Option<&str>) -> Option<Entry> {
     let spec = find_command(id)?;
@@ -183,8 +188,47 @@ pub fn object_entries(app: &CadApp) -> Vec<Entry> {
         .into_iter()
         .filter_map(|(id, label)| if id == "textedit" { edit_text_window_entry(app).or_else(|| item(app, id, label)) } else { item(app, id, label) })
         .collect();
+    out.extend(viewport_entries(app));
+    out.extend(xclip_entries(app));
     out.extend(dimension_entries(app));
     out
+}
+
+/// Quick Lock/Unlock Viewport entries when all selected objects are layout viewports.
+fn viewport_entries(app: &CadApp) -> Vec<Entry> {
+    let Ok(d) = app.session.doc() else { return Vec::new() };
+    let sel = app.session.selection();
+    let vps: Vec<&cadcraft_doc::Viewport> =
+        sel.iter().filter_map(|h| d.entity(*h)).filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None }).collect();
+    if vps.is_empty() || vps.len() != sel.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if vps.iter().any(|v| !v.locked) {
+        out.push(Entry::Item { label: "Lock Viewport".into(), id: VP_LOCK.into(), shortcut: None, enabled: true });
+    }
+    if vps.iter().any(|v| v.locked) {
+        out.push(Entry::Item { label: "Unlock Viewport".into(), id: VP_UNLOCK.into(), shortcut: None, enabled: true });
+    }
+    out
+}
+
+/// XCLIP Frame submenu when selected block references carry an XCLIP boundary.
+fn xclip_entries(app: &CadApp) -> Vec<Entry> {
+    let Ok(d) = app.session.doc() else { return Vec::new() };
+    let sel = app.session.selection();
+    let has_clip = sel.iter().filter_map(|h| d.entity(*h)).any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some()));
+    if !has_clip {
+        return Vec::new();
+    }
+    let cur = d.header.i64("XCLIPFRAME", 2);
+    let opt = |val: i64, name: &str| {
+        let label = if cur == val { format!("✓ {name}") } else { name.to_string() };
+        Entry::Item { label, id: format!("{XCLIP_FRAME}{val}"), shortcut: None, enabled: true }
+    };
+    sub("XCLIP Frame", vec![opt(0, "Hide Clip Frame (0)"), opt(2, "Show Only, No Plot (2)"), opt(1, "Show and Plot (1)")])
+        .into_iter()
+        .collect()
 }
 
 /// The Edit Text entry as the `textedit:<handle>` dialog id, for a single selected text, mtext
@@ -320,6 +364,26 @@ pub fn choose(app: &mut CadApp, id: &str) {
         let _ = app.run("properties.set", json!({ "handles": hs, "dimStyle": name }));
     } else if let Some(n) = id.strip_prefix(DIM_PRECISION).and_then(|n| n.parse::<u8>().ok()) {
         set_precision(app, n.min(8));
+    } else if id == VP_LOCK || id == VP_UNLOCK {
+        let lock = id == VP_LOCK;
+        let hs: Vec<String> = app
+            .session
+            .doc()
+            .ok()
+            .map(|d| {
+                app.session
+                    .selection()
+                    .iter()
+                    .filter(|h| d.entity(**h).is_some_and(|e| matches!(e.kind, EntityKind::Viewport(_))))
+                    .map(|h| h.hex())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for h in hs {
+            let _ = app.run("viewport.set", json!({ "handle": h, "locked": lock }));
+        }
+    } else if let Some(val) = id.strip_prefix(XCLIP_FRAME).and_then(|v| v.parse::<i64>().ok()) {
+        let _ = app.run("setvar", json!({ "name": "XCLIPFRAME", "value": val }));
     } else if id == "arrayedit" {
         // A single selected array: ARRAYEDIT (null params) and the live window on it.
         app.cmd.buffer.clear();

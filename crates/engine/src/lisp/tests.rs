@@ -1939,6 +1939,9 @@ fn startup_files_load_from_the_support_folder() {
     )
     .unwrap();
     std::fs::write(dir.join("lazy.lsp"), "(defun c:lazy () (setq lazy-ran 1) (princ \"lazy ran\") (princ))").unwrap();
+    let autoload_dir = dir.join("autoload");
+    std::fs::create_dir_all(&autoload_dir).unwrap();
+    std::fs::write(autoload_dir.join("my_suite.lsp"), "(defun c:mysuite () (setq suite-ran 1) (princ))").unwrap();
     // A drawing's own folder is never read: an acaddoc.lsp next to it must not run.
     let drawings = dir.join("drawings");
     std::fs::create_dir_all(&drawings).unwrap();
@@ -1951,6 +1954,7 @@ fn startup_files_load_from_the_support_folder() {
     assert_eq!(v(&s, "DOCVAR"), "1");
     assert_eq!(v(&s, "STARTED"), "1", "S::STARTUP ran once");
     assert!(matches!(s.lisp_var("C:FROMACAD"), Value::Func(_)));
+    assert!(matches!(s.lisp_var("C:MYSUITE"), Value::Func(_)), "support/autoload/*.lsp auto-loaded");
     s.lisp_tick();
     assert_eq!(v(&s, "STARTED"), "1", "a drawing gets its startup files once");
     // autoload: the command loads its file on first use.

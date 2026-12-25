@@ -6,6 +6,7 @@ pub struct Snapshot {
     pub label: String,
     pub doc: Arc<Drawing>,
     pub selection: Vec<Handle>,
+    pub view: Option<View>,
 }
 
 /// [`DocState::drawn_in_viewport`] looks its handles up one by one while there is fewer than one
@@ -114,8 +115,17 @@ impl DocState {
     /// Show the drawing an undo or redo step holds, with nothing selected; returns the drawing as
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
-        let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        let cur_view = Some(self.view());
+        let cur = Snapshot {
+            label: snap.label,
+            doc: std::mem::replace(&mut self.doc, snap.doc),
+            selection: std::mem::take(&mut self.selection),
+            view: cur_view,
+        };
         self.follow_layout(&cur.doc);
+        if let Some(v) = snap.view {
+            self.set_view(v);
+        }
         self.reconcile_untiled_twist();
         self.revision += 1;
         self.expire_names();

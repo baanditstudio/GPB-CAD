@@ -250,6 +250,7 @@ fn services() -> Services {
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
         })),
+        pick_image: Some(Box::new(|| file_dialog(&Pick::Image).pick_file().map(|p| p.to_string_lossy().to_string()))),
         open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
         // Set in `main` once the Nightly session record exists.
         at_exit: None,
@@ -291,6 +292,10 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
+        Pick::Image => vec![
+            (i18n::t("Images (PNG, JPEG, BMP, TIFF)"), vec!["png", "jpg", "jpeg", "bmp", "tif", "tiff"]),
+            (i18n::t("All files"), vec!["*"]),
+        ],
     }
 }
 
@@ -844,8 +849,8 @@ fn main() -> eframe::Result {
                 // Startup LISP (acad.lsp, acaddoc.lsp) is read from `<settings>/support`; the
                 // folder is made so it is there to put them in.
                 let support = dir.join("support");
-                if let Err(e) = std::fs::create_dir_all(&support) {
-                    log::warn!("no LISP support folder {}: {e}", support.display());
+                if let Err(e) = std::fs::create_dir_all(support.join("autoload")) {
+                    log::warn!("no LISP support/autoload folder {}: {e}", support.display());
                 }
                 app.session.set_lisp_support_dir(Some(support));
                 let fonts = dir.join("fonts");

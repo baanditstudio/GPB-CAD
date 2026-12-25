@@ -53,6 +53,7 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
             (Icon::BlockEdit, "bedit", "Block Editor"),
             (Icon::BlockEdit, "refedit", "Edit Block In-Place"),
             (Icon::AttDef, "attdef", "Define Attributes"),
+            (Icon::Attach, "imageattach", "Attach Image"),
         ],
         &[],
     ),

@@ -52,6 +52,25 @@ impl Session {
                 self.echo(format!("{name}: {e}"));
             }
         }
+        // Also auto-load every `.lsp` placed in `<settings>/support/autoload/`, in sorted order,
+        // so users can drop custom routines (e.g. ArchSuite-GPBCAD.lsp) there like AutoCAD's Startup Suite.
+        let autoload_dir = dir.join("autoload");
+        if let Ok(rd) = std::fs::read_dir(&autoload_dir) {
+            let mut entries: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("lsp")))
+                .collect();
+            entries.sort();
+            for path in entries {
+                let Some(text) = super::builtins::read_text_file(&path) else { continue };
+                let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "autoload.lsp".into());
+                let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone());
+                self.lisp.files.insert(stem, text.clone());
+                if let Err(e) = self.lisp_eval(&text, false, true, Vec::new()) {
+                    self.echo(format!("{label}: {e}"));
+                }
+            }
+        }
         if matches!(self.lisp_var("S::STARTUP"), Value::Func(_) | Value::Subr(_)) {
             let _ = self.lisp_eval("(S::STARTUP)", false, true, Vec::new());
         }

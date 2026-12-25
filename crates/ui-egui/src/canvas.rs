@@ -833,15 +833,26 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         crate::arraydlg::open_edit(app);
         return Some(true);
     }
-    // Double-click a block reference (no command running) to edit it in the Block Editor.
+    // Double-click a block reference (no command running): open Attribute Editor if it has
+    // editable attributes (AutoCAD behaviour), otherwise open the Block Editor.
     if inside
         && double
         && app.session.running.is_none()
         && let Some(hp) = hover
         && let Some(h) = insert_at(app, xf.to_world(hp), scale)
     {
+        let has_editable_attribs = app
+            .session
+            .doc()
+            .ok()
+            .and_then(|d| d.entity(h))
+            .is_some_and(|e| matches!(&e.kind, cadcraft_engine::doc::EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant)));
         app.session.set_selection(vec![h]);
-        app.start("bedit");
+        if has_editable_attribs {
+            app.start("attedit");
+        } else {
+            app.start("bedit");
+        }
         return Some(true);
     }
 
