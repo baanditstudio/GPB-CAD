@@ -980,7 +980,7 @@ struct ActionRun<'a> {
     /// where the block has them.
     def: &'a Block,
     values: &'a BTreeMap<i32, Value>,
-    set: &'a BTreeMap<i32, Val>,
+    set: BTreeMap<i32, Val>,
     param_of: HashMap<Handle, i32>,
     /// The reference's copy of each of the dynamic block's objects.
     copy_map: &'a HashMap<Handle, Handle>,
@@ -1014,7 +1014,7 @@ impl ActionRun<'_> {
         if !a.connections.iter().any(|(n, _)| self.set.contains_key(n)) {
             return Ok(());
         }
-        match (transform_of(self.m, self.values, self.set, a)?, &a.kind) {
+        match (transform_of(self.m, self.values, &self.set, a)?, &a.kind) {
             (Some(t), _) => self.transform(a, t),
             (None, ActionKind::PolarStretch { .. }) => self.polar_stretch(a),
             (None, _) => self.stretch(a),
@@ -1108,7 +1108,7 @@ impl ActionRun<'_> {
     /// only turns (`rotate_only`) are not also stretched.
     fn polar_stretch(&mut self, a: &super::Action) {
         let ActionKind::PolarStretch { frame, vertices, rotate_only, multiplier, angle_offset } = &a.kind else { return };
-        let Some((turn, v)) = polar_stretch(self.m, self.values, self.set, a, *multiplier, *angle_offset) else { return };
+        let Some((turn, v)) = polar_stretch(self.m, self.values, &self.set, a, *multiplier, *angle_offset) else { return };
         // As for stretch actions: vertex lists indexed once, a repeated handle handled once.
         let vtx_by_handle: HashMap<Handle, &Vec<i32>> = vertices.iter().rev().map(|(vh, i)| (*vh, i)).collect();
         let mut handled: HashSet<Handle> = HashSet::new();
@@ -1308,15 +1308,35 @@ fn apply(
         m: &m,
         def: &def,
         values,
-        set,
+        set: set.clone(),
         param_of: m.parameters.iter().map(|p| (p.handle, p.node)).collect(),
         copy_map: &copy_map,
         flipped: flipped_objects(&m, values),
         new: set.clone(),
         moves: HashMap::new(),
     };
-    for a in &m.actions {
-        run.action(a)?;
+    let chainable: HashSet<i32> = m.parameters.iter().filter(|p| p.chain_actions).map(|p| p.node).collect();
+    let mut fired: HashSet<usize> = HashSet::new();
+    for _ in 0..=m.actions.len() {
+        let mut progress = false;
+        for (idx, a) in m.actions.iter().enumerate() {
+            if fired.contains(&idx) || !a.connections.iter().any(|(n, _)| run.set.contains_key(n)) {
+                continue;
+            }
+            fired.insert(idx);
+            run.action(a)?;
+            progress = true;
+        }
+        let mut chained = false;
+        for (&node, val) in &run.new {
+            if chainable.contains(&node) && !run.set.contains_key(&node) {
+                run.set.insert(node, val.clone());
+                chained = true;
+            }
+        }
+        if !progress && !chained {
+            break;
+        }
     }
     let arrays = run.arrays()?;
     let rebase = run.rebase(&src);

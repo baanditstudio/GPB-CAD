@@ -73,6 +73,10 @@ pub struct Parameter {
     pub element: String,
     /// The parameter's properties appear in a reference's Properties palette.
     pub show_properties: bool,
+    /// Chain Actions (AcDbBlockParameter group 281): when another action modifies this parameter,
+    /// actions driven by this parameter fire too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chain_actions: bool,
     pub kind: ParameterKind,
     /// Graph ids of its grips: a two-point parameter's base and end grips (0 for none), a
     /// one-point parameter's grip. A reference's history records grip drags by these.
@@ -458,9 +462,11 @@ pub fn dynamic_block_in(d: &Drawing, objects: &ObjectIndex<'_>, name: &str) -> O
         let element = Cursor::new(section(&secs, "AcDbBlockElement")).string(300);
         let kind = o.kind.to_ascii_uppercase();
         if kind.ends_with("PARAMETER") {
-            let show_properties = Cursor::new(section(&secs, "AcDbBlockParameter")).int(280) != 0;
+            let mut bp = Cursor::new(section(&secs, "AcDbBlockParameter"));
+            let show_properties = bp.int(280) != 0;
+            let chain_actions = bp.int(281) != 0;
             let grips = grip_ids(&secs);
-            out.parameters.push(Parameter { node, handle: o.handle, element, show_properties, kind: parameter(&kind, &secs), grips });
+            out.parameters.push(Parameter { node, handle: o.handle, element, show_properties, chain_actions, kind: parameter(&kind, &secs), grips });
         } else if kind.ends_with("ACTION") {
             out.actions.push(action(o.handle, node, element, &kind, &secs));
         } else {
